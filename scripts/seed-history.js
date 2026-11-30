@@ -1,10 +1,27 @@
-const API_BASE = "http://localhost:3000/api";
+// Fills an existing account with a few months of sample entries, for working on the galaxy and
+// the streak locally. Writes straight to Supabase with the service-role key, because the API
+// (rightly) refuses to back-date entries.
+//
+//   SEED_EMAIL=you@example.com SEED_PASSWORD=... npm run seed
+//
+// Never point this at an account you care about: it adds rows, it doesn't replace them.
+
+require("dotenv").config({ quiet: true });
+const { createClient } = require("@supabase/supabase-js");
+
 const EMAIL = process.env.SEED_EMAIL;
 const PASSWORD = process.env.SEED_PASSWORD;
-const COUNT = 50;
+const DAYS = Number(process.env.SEED_DAYS || 90);
+const SKIP_CHANCE = 0.18;
 
+for (const name of ["SUPABASE_URL", "SUPABASE_ANON_KEY", "SUPABASE_SERVICE_ROLE_KEY"]) {
+  if (!process.env[name]) {
+    console.error(`${name} is missing from .env.`);
+    process.exit(1);
+  }
+}
 if (!EMAIL || !PASSWORD) {
-  console.error("Set SEED_EMAIL and SEED_PASSWORD first.");
+  console.error("Set SEED_EMAIL and SEED_PASSWORD to the account to fill.");
   process.exit(1);
 }
 
@@ -61,72 +78,49 @@ const thoughts = [
   "What am I avoiding that would actually help me grow?"
 ];
 
-function mood(t) {
-  const s = t.toLowerCase();
+function mood(text) {
+  const s = text.toLowerCase();
   if (/(grateful|proud|joy|hopeful|excited|peaceful|thankful)/.test(s)) return "positive";
   if (/(why|wonder|learned|realized|question)/.test(s)) return "reflective";
   if (/(anxious|worry|lonely|overwhelmed|afraid|tired|frustration|pressure)/.test(s)) return "negative";
   return "neutral";
 }
 
-const rand = (a, b) => Math.random() * (b - a) + a;
+(async () => {
+  const anon = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_ANON_KEY, {
+    auth: { persistSession: false, autoRefreshToken: false }
+  });
+  const { data: login, error: loginError } = await anon.auth.signInWithPassword({
+    email: EMAIL,
+    password: PASSWORD
+  });
+  if (loginError) throw new Error(`Sign-in failed: ${loginError.message}`);
 
-function position(sentiment, i) {
-  const band = {
-    positive: { y: [20, 60], r: [45, 120] },
-    neutral: { y: [-10, 20], r: [35, 100] },
-    negative: { y: [-65, -15], r: [55, 130] },
-    reflective: { y: [10, 50], r: [90, 170] }
-  }[sentiment];
-
-  const angle = (i / COUNT) * Math.PI * 4 + rand(-0.2, 0.2);
-  const radius = rand(band.r[0], band.r[1]);
-
-  return {
-    x: Math.cos(angle) * radius,
-    y: rand(band.y[0], band.y[1]),
-    z: Math.sin(angle) * radius
-  };
-}
-
-function createdAt(i) {
-  const now = Date.now();
-  const daysBack = Math.floor(((COUNT - i) / COUNT) * 90);
-  return new Date(now - daysBack * 86400000 - rand(0, 18) * 3600000).toISOString();
-}
-
-async function post(path, body, token) {
-  const res = await fetch(`${API_BASE}${path}`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {})
-    },
-    body: JSON.stringify(body)
+  const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY, {
+    auth: { persistSession: false, autoRefreshToken: false }
   });
 
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `Failed ${path}`);
-  return data;
-}
-
-(async () => {
-  const login = await post("/auth/login", { email: EMAIL, password: PASSWORD });
-  const token = login.session.access_token;
-
-  for (let i = 0; i < COUNT; i += 1) {
-    const text = thoughts[i % thoughts.length];
-    const sentiment = mood(text);
-    await post("/entries", {
+  const rows = [];
+  for (let daysBack = DAYS; daysBack >= 1; daysBack -= 1) {
+    // Some gaps, so rest nights and broken runs show up too.
+    if (Math.random() < SKIP_CHANCE) continue;
+    const at = new Date(Date.now() - daysBack * 86400000);
+    at.setHours(19 + Math.floor(Math.random() * 4), Math.floor(Math.random() * 60), 0, 0);
+    const text = thoughts[rows.length % thoughts.length];
+    rows.push({
+      user_id: login.user.id,
       text,
-      sentiment,
-      createdAt: createdAt(i),
-      position: position(sentiment, i)
-    }, token);
+      sentiment: mood(text),
+      created_at: at.toISOString(),
+      // The app positions stars from the timestamp; the column is only NOT NULL.
+      position: { x: 0, y: 0, z: 0 }
+    });
   }
 
-  console.log(`Seeded ${COUNT} entries for ${EMAIL}`);
-})().catch((e) => {
-  console.error("Seed failed:", e.message);
+  const { error } = await admin.from("diary_entries").insert(rows);
+  if (error) throw new Error(error.message);
+  console.log(`Added ${rows.length} entries over the last ${DAYS} days to ${EMAIL}.`);
+})().catch((error) => {
+  console.error("Seed failed:", error.message);
   process.exit(1);
 });

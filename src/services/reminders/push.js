@@ -1,5 +1,6 @@
 const webpush = require("web-push");
 const { env } = require("../../config/env");
+const { PUSH_TTL_SECONDS } = require("./constants");
 
 let configured = false;
 
@@ -12,6 +13,12 @@ function ensurePushConfigured() {
   return true;
 }
 
+// 404 and 410 mean the browser threw the subscription away (site data cleared, permission
+// revoked, app uninstalled). Those rows will never work again.
+function isGone(error) {
+  return error?.statusCode === 404 || error?.statusCode === 410;
+}
+
 async function sendPushToSubscriptions({ subscriptions, payload }) {
   if (!ensurePushConfigured()) {
     return {
@@ -22,34 +29,33 @@ async function sendPushToSubscriptions({ subscriptions, payload }) {
     };
   }
 
+  const body = JSON.stringify(payload);
+  const options = { TTL: PUSH_TTL_SECONDS, urgency: "normal", topic: payload.tag || undefined };
+
+  const results = await Promise.allSettled(
+    subscriptions.map((sub) =>
+      webpush.sendNotification(
+        { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
+        body,
+        options
+      )
+    )
+  );
+
   let sentCount = 0;
   let failedCount = 0;
   let lastError = "";
   const staleEndpoints = [];
 
-  for (let i = 0; i < subscriptions.length; i += 1) {
-    const sub = subscriptions[i];
-
-    try {
-      await webpush.sendNotification(
-        {
-          endpoint: sub.endpoint,
-          keys: {
-            p256dh: sub.p256dh,
-            auth: sub.auth
-          }
-        },
-        JSON.stringify(payload)
-      );
+  results.forEach((result, i) => {
+    if (result.status === "fulfilled") {
       sentCount += 1;
-    } catch (error) {
-      failedCount += 1;
-      lastError = error?.message || "Failed to send push notification.";
-      if (error?.statusCode === 404 || error?.statusCode === 410) {
-        staleEndpoints.push(sub.endpoint);
-      }
+      return;
     }
-  }
+    failedCount += 1;
+    lastError = result.reason?.body || result.reason?.message || "Failed to send push notification.";
+    if (isGone(result.reason)) staleEndpoints.push(subscriptions[i].endpoint);
+  });
 
   return {
     sentCount,

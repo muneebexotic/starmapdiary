@@ -52,7 +52,10 @@ async function harness({ seed = {}, respond, onAuthLost } = {}) {
     };
     calls.push(call);
 
-    const { status = 200, body = {} } = respond(call, calls.length - 1) || {};
+    const reply = respond(call, calls.length - 1) || {};
+    // `{ network: true }` stands for a request that never got an answer (offline, DNS, reset).
+    if (reply.network) throw new TypeError("Failed to fetch");
+    const { status = 200, body = {} } = reply;
     return {
       status,
       ok: status >= 200 && status < 300,
@@ -263,5 +266,58 @@ test("non-401 failures are untouched by the renewal path", async () => {
   await assert.rejects(() => api.post("/entries", { text: "hi" }), {
     message: "Entry timestamp is out of range."
   });
+  assert.equal(countOf("/auth/refresh"), 0);
+});
+
+test("being offline is never mistaken for an expired session", async () => {
+  let lost = 0;
+  const { api, storage } = await harness({
+    seed: { [AUTH_KEY]: "access-1", [REFRESH_KEY]: "refresh-1" },
+    respond: () => ({ network: true }),
+    onAuthLost: () => (lost += 1)
+  });
+
+  await assert.rejects(api.get("/entries"), (error) => error.network === true);
+  assert.equal(lost, 0);
+  assert.equal(storage.getItem(AUTH_KEY), "access-1");
+  assert.equal(storage.getItem(REFRESH_KEY), "refresh-1");
+});
+
+test("a refresh that can't reach the server keeps the session for later", async () => {
+  let lost = 0;
+  const { api, storage } = await harness({
+    // Access token already gone (a reload long after expiry), and the network is down.
+    seed: { [REFRESH_KEY]: "refresh-1" },
+    respond: () => ({ network: true }),
+    onAuthLost: () => (lost += 1)
+  });
+
+  await assert.rejects(api.get("/auth/me"), (error) => error.network === true);
+  assert.equal(lost, 0);
+  assert.equal(storage.getItem(REFRESH_KEY), "refresh-1");
+});
+
+test("a server error during refresh doesn't end the session either", async () => {
+  let lost = 0;
+  const { api, storage } = await harness({
+    seed: { [AUTH_KEY]: "access-1", [REFRESH_KEY]: "refresh-1" },
+    respond: (call) =>
+      call.path === "/auth/refresh" ? { status: 502, body: { error: "Bad gateway" } } : { status: 401, body: {} },
+    onAuthLost: () => (lost += 1)
+  });
+
+  await assert.rejects(api.get("/auth/me"));
+  assert.equal(lost, 0);
+  assert.equal(storage.getItem(REFRESH_KEY), "refresh-1");
+});
+
+test("an explicit token is sent as-is and never triggers a refresh", async () => {
+  const { api, calls, countOf } = await harness({
+    seed: { [AUTH_KEY]: "stored", [REFRESH_KEY]: "refresh-1" },
+    respond: () => ({ status: 401, body: { error: "That reset link has expired." } })
+  });
+
+  await assert.rejects(api.post("/auth/update-password", { password: "x" }, { token: "recovery" }), (error) => error.status === 401);
+  assert.equal(calls[0].token, "recovery");
   assert.equal(countOf("/auth/refresh"), 0);
 });

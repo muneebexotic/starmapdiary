@@ -93,14 +93,27 @@ create policy "streak_settings_update_own"
   using (auth.uid() = user_id)
   with check (auth.uid() = user_id);
 
+-- One row per person. The app writes the timezone on every visit; `enabled` only turns true
+-- when someone switches reminders on in the log.
 create table if not exists public.reminder_settings (
   user_id uuid primary key references auth.users(id) on delete cascade,
   timezone text not null,
-  enabled boolean not null default true,
-  reminder_times time[] not null default '{09:00,14:00,20:00}'::time[],
+  enabled boolean not null default false,
+  reminder_times time[] not null default '{21:00}'::time[],
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+-- For databases created from an older copy of this file. Safe to run again.
+alter table public.reminder_settings alter column enabled set default false;
+alter table public.reminder_settings alter column reminder_times set default '{21:00}'::time[];
+
+-- Older app versions wrote one of these schedules into every row on first load, including a
+-- 1 AM slot nobody asked for. Nobody chose them, so they become the one-evening default. The
+-- server reads them that way regardless; this just makes the data say so.
+update public.reminder_settings
+  set reminder_times = '{21:00}'::time[], updated_at = now()
+  where reminder_times in ('{01:00,13:00,19:00,23:00}'::time[], '{09:00,14:00,20:00}'::time[]);
 
 create table if not exists public.push_subscriptions (
   id uuid primary key default gen_random_uuid(),

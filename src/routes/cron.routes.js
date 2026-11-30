@@ -1,16 +1,23 @@
+const crypto = require("crypto");
 const express = require("express");
 const { env } = require("../config/env");
 const { dispatchDueReminders } = require("../services/reminders/dispatch");
 
 const router = express.Router();
 
+function secretMatches(candidate) {
+  if (!env.cronSecret || !candidate) return false;
+  const a = Buffer.from(String(candidate));
+  const b = Buffer.from(env.cronSecret);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+// cron-job.org can send a header; some schedulers can only put the secret in the URL.
 function isCronAuthorized(req) {
-  const querySecret = String(req.query?.secret || "");
-  const headerSecret = String(req.headers["x-cron-secret"] || "");
   const authHeader = String(req.headers.authorization || "");
   const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice("Bearer ".length).trim() : "";
 
-  return Boolean(env.cronSecret) && [querySecret, headerSecret, bearerToken].includes(env.cronSecret);
+  return [bearerToken, req.headers["x-cron-secret"], req.query?.secret].some(secretMatches);
 }
 
 async function handleDispatch(req, res) {
@@ -22,7 +29,7 @@ async function handleDispatch(req, res) {
     return res.json({
       ok: true,
       disabled: true,
-      counters: { scannedUsers: 0, sent: 0, skipped: 0, failed: 0 }
+      counters: { scannedUsers: 0, reachableUsers: 0, sent: 0, skipped: 0, failed: 0 }
     });
   }
 
@@ -30,6 +37,7 @@ async function handleDispatch(req, res) {
     const counters = await dispatchDueReminders();
     return res.json({ ok: true, counters });
   } catch (error) {
+    console.error("[reminders] dispatch run failed:", error);
     return res.status(500).json({ error: error.message || "Cron dispatch failed." });
   }
 }

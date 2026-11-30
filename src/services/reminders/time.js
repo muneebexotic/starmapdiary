@@ -1,5 +1,5 @@
 const { DateTime } = require("luxon");
-const { DEFAULT_REMINDER_TIMES } = require("./constants");
+const { DEFAULT_REMINDER_TIMES, DISPATCH_WINDOW_MINUTES, MAX_REMINDER_TIMES } = require("./constants");
 
 function normalizeTimeValue(value) {
   if (typeof value !== "string") return null;
@@ -34,6 +34,9 @@ function normalizeReminderTimes(times) {
   if (times == null) return [...DEFAULT_REMINDER_TIMES];
   if (!Array.isArray(times) || times.length === 0) {
     throw new Error("reminderTimes must be a non-empty array.");
+  }
+  if (times.length > MAX_REMINDER_TIMES) {
+    throw new Error(`At most ${MAX_REMINDER_TIMES} reminder times.`);
   }
 
   const normalized = times.map(normalizeTimeValue);
@@ -78,6 +81,24 @@ function getNextDueAt(timezone, reminderTimes, now = DateTime.utc()) {
   return null;
 }
 
+// The one slot worth sending right now: the most recent one that has passed, provided it passed
+// recently. Older slots from earlier in the day are never replayed, which is what used to send
+// a burst of three notifications at once to anyone whose first cron run came late in the day.
+function getDueSlot(timezone, reminderTimes, now = DateTime.utc(), windowMinutes = DISPATCH_WINDOW_MINUTES) {
+  const localNow = getLocalNow(timezone, now);
+  const date = localNow.toISODate();
+  const earliest = localNow.minus({ minutes: windowMinutes });
+  let due = null;
+
+  for (let i = 0; i < reminderTimes.length; i += 1) {
+    const slot = reminderTimes[i];
+    const slotAt = DateTime.fromISO(`${date}T${slot}`, { zone: timezone });
+    if (slotAt.isValid && slotAt <= localNow && slotAt > earliest) due = slot;
+  }
+
+  return { localDate: date, slot: due };
+}
+
 function getDueSlots(timezone, reminderTimes, now = DateTime.utc()) {
   const localNow = getLocalNow(timezone, now);
   const date = localNow.toISODate();
@@ -103,5 +124,6 @@ module.exports = {
   getLocalNow,
   getNextDueAt,
   getDueSlots,
+  getDueSlot,
   toUtcBoundsForLocalDate
 };

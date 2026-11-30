@@ -82,3 +82,15 @@ test("a failure with no description still says something", async () => {
   assert.equal(handoff.session, undefined);
   assert.ok(handoff.error.length > 0);
 });
+
+test("a password reset link is recognised as one", async () => {
+  const { parseAuthHandoff } = await loadModule();
+
+  const handoff = parseAuthHandoff(
+    "#access_token=eyJ.recovery&expires_in=3600&refresh_token=r3c0very&token_type=bearer&type=recovery"
+  );
+
+  // The app must ask for a new password here rather than walking straight into the diary.
+  assert.equal(handoff.type, "recovery");
+  assert.equal(handoff.session.refresh_token, "r3c0very");
+});

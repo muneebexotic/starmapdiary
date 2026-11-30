@@ -1,8 +1,15 @@
 const { DateTime } = require("luxon");
 const { getAdminClient } = require("../../lib/supabase-admin");
+// Settings are paged so nobody past the row cap is skipped.
+const { fetchAllRows } = require("../../lib/paginate");
 const { coerceSettingsRow, hasCompletedEntryToday } = require("./status");
-const { getDueSlots } = require("./time");
+const { getDueSlot } = require("./time");
 const { sendPushToSubscriptions } = require("./push");
+
+// Users are handled a few at a time: one at a time is slow enough to hit a serverless time
+// limit with a few hundred users, and all at once would open hundreds of connections.
+const CONCURRENCY = 6;
+const IN_FILTER_CHUNK = 200;
 
 async function insertDispatchLogUnique(adminClient, row) {
   const { data, error } = await adminClient
@@ -33,175 +40,170 @@ async function updateDispatchLog(adminClient, id, updates) {
   }
 }
 
-async function getActivePushSubscriptions(adminClient, userId) {
-  const { data, error } = await adminClient
-    .from("push_subscriptions")
-    .select("id,endpoint,p256dh,auth")
-    .eq("user_id", userId)
-    .eq("enabled", true);
-
-  if (error) {
-    throw new Error(error.message);
-  }
-
-  return data || [];
+function fetchEnabledSettings(adminClient) {
+  return fetchAllRows(({ count }) =>
+    adminClient
+      .from("reminder_settings")
+      .select("user_id,timezone,enabled,reminder_times", count ? { count: "exact" } : undefined)
+      .eq("enabled", true)
+      .order("user_id", { ascending: true })
+  );
 }
 
-async function disableStaleSubscriptions(adminClient, endpoints) {
+// One query per chunk of users instead of one per user. Anyone with no live subscription is
+// dropped here, before any other work: there is nowhere to deliver their reminder.
+async function fetchSubscriptionsByUser(adminClient, userIds) {
+  const byUser = new Map();
+
+  for (let i = 0; i < userIds.length; i += IN_FILTER_CHUNK) {
+    const chunk = userIds.slice(i, i + IN_FILTER_CHUNK);
+    const { data, error } = await adminClient
+      .from("push_subscriptions")
+      .select("id,user_id,endpoint,p256dh,auth")
+      .eq("enabled", true)
+      .in("user_id", chunk);
+
+    if (error) throw new Error(error.message);
+
+    for (const sub of data || []) {
+      if (!byUser.has(sub.user_id)) byUser.set(sub.user_id, []);
+      byUser.get(sub.user_id).push(sub);
+    }
+  }
+
+  return byUser;
+}
+
+async function removeStaleSubscriptions(adminClient, endpoints) {
   if (!endpoints.length) return;
 
-  const { error } = await adminClient
-    .from("push_subscriptions")
-    .update({ enabled: false, updated_at: new Date().toISOString() })
-    .in("endpoint", endpoints);
+  const { error } = await adminClient.from("push_subscriptions").delete().in("endpoint", endpoints);
 
   if (error) {
     throw new Error(error.message);
   }
 }
 
-function makePushPayload(localDate) {
+function makePushPayload() {
   return {
-    title: "Star Map Diary Reminder",
-    body: `You have not added your entry for ${localDate} yet.`,
+    title: "Star Map Diary",
+    body: "Tonight is still open. A line or two is enough.",
+    tag: "nightly-reminder",
     data: { url: "/" }
   };
 }
 
-async function processSlot({
-  adminClient,
-  userId,
-  timezone,
-  localDate,
-  slotTime,
-  completedToday,
-  subscriptions
-}) {
-  const nowIso = DateTime.utc().toISO();
+async function processUser({ adminClient, row, subscriptions, now, send }) {
+  const { timezone, reminderTimes } = coerceSettingsRow(row);
+  const { localDate, slot } = getDueSlot(timezone, reminderTimes, now);
+  if (!slot) return "idle";
+
+  const logRow = {
+    user_id: row.user_id,
+    local_date: localDate,
+    slot_time: slot,
+    channel: "web_push",
+    created_at: DateTime.utc().toISO()
+  };
+
+  const completedToday = await hasCompletedEntryToday({
+    client: adminClient,
+    userId: row.user_id,
+    timezone,
+    now
+  });
 
   if (completedToday) {
-    const inserted = await insertDispatchLogUnique(adminClient, {
-      user_id: userId,
-      local_date: localDate,
-      slot_time: slotTime,
-      channel: "web_push",
-      status: "skipped_done",
-      created_at: nowIso
-    });
+    const inserted = await insertDispatchLogUnique(adminClient, { ...logRow, status: "skipped_done" });
     return inserted.inserted ? "skipped" : "duplicate";
   }
 
-  if (!subscriptions.length) {
-    const inserted = await insertDispatchLogUnique(adminClient, {
-      user_id: userId,
-      local_date: localDate,
-      slot_time: slotTime,
-      channel: "web_push",
-      status: "skipped_no_permission",
-      created_at: nowIso
-    });
-    return inserted.inserted ? "skipped" : "duplicate";
-  }
-
+  // The unique (user, date, slot, channel) row is claimed before sending, so two overlapping
+  // cron runs can never both deliver the same reminder.
   const reservation = await insertDispatchLogUnique(adminClient, {
-    user_id: userId,
-    local_date: localDate,
-    slot_time: slotTime,
-    channel: "web_push",
+    ...logRow,
     status: "failed",
-    error: "Reserved",
-    created_at: nowIso
+    error: "Reserved"
   });
 
   if (!reservation.inserted) {
     return "duplicate";
   }
 
-  const payload = makePushPayload(localDate);
-  const result = await sendPushToSubscriptions({ subscriptions, payload });
-  await disableStaleSubscriptions(adminClient, result.staleEndpoints);
+  const result = await send({ subscriptions, payload: makePushPayload() });
+  await removeStaleSubscriptions(adminClient, result.staleEndpoints);
 
   if (result.sentCount > 0) {
-    await updateDispatchLog(adminClient, reservation.id, {
-      status: "sent",
-      error: null
-    });
+    await updateDispatchLog(adminClient, reservation.id, { status: "sent", error: null });
     return "sent";
   }
 
-  const failureMessage =
-    result.failedCount > 0 ? result.lastError || "Push send failed." : "No valid subscriptions.";
-
+  const failed = result.failedCount > result.staleEndpoints.length;
   await updateDispatchLog(adminClient, reservation.id, {
-    status: result.failedCount > 0 ? "failed" : "skipped_no_permission",
-    error: failureMessage
+    status: failed ? "failed" : "skipped_no_permission",
+    error: failed ? result.lastError || "Push send failed." : "Every subscription had expired."
   });
 
-  return result.failedCount > 0 ? "failed" : "skipped";
+  return failed ? "failed" : "skipped";
 }
 
-async function dispatchDueReminders() {
-  const adminClient = getAdminClient();
+async function runWithConcurrency(items, limit, worker) {
+  let next = 0;
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      await worker(items[index]);
+    }
+  });
+  await Promise.all(runners);
+}
 
-  const { data: settingsRows, error } = await adminClient
-    .from("reminder_settings")
-    .select("user_id,timezone,enabled,reminder_times")
-    .eq("enabled", true);
-
-  if (error) {
-    throw new Error(error.message);
-  }
+// `adminClient` and `send` are only passed in by tests.
+async function dispatchDueReminders({
+  now = DateTime.utc(),
+  adminClient = getAdminClient(),
+  send = sendPushToSubscriptions
+} = {}) {
+  const settingsRows = await fetchEnabledSettings(adminClient);
+  const subscriptionsByUser = await fetchSubscriptionsByUser(
+    adminClient,
+    settingsRows.map((row) => row.user_id)
+  );
 
   const counters = {
-    scannedUsers: 0,
+    scannedUsers: settingsRows.length,
+    reachableUsers: subscriptionsByUser.size,
     sent: 0,
     skipped: 0,
     failed: 0
   };
 
-  const now = DateTime.utc();
-  const rows = settingsRows || [];
+  const reachable = settingsRows.filter((row) => subscriptionsByUser.has(row.user_id));
 
-  for (let i = 0; i < rows.length; i += 1) {
-    const row = rows[i];
-    counters.scannedUsers += 1;
-
-    const { timezone, reminderTimes } = coerceSettingsRow(row);
-    const { localDate, dueSlots } = getDueSlots(timezone, reminderTimes, now);
-    if (!dueSlots.length) continue;
-
-    const completedToday = await hasCompletedEntryToday({
-      client: adminClient,
-      userId: row.user_id,
-      timezone
-    });
-
-    const subscriptions = completedToday
-      ? []
-      : await getActivePushSubscriptions(adminClient, row.user_id);
-
-    for (let j = 0; j < dueSlots.length; j += 1) {
-      const slotTime = dueSlots[j];
-
-      const outcome = await processSlot({
+  await runWithConcurrency(reachable, CONCURRENCY, async (row) => {
+    try {
+      const outcome = await processUser({
         adminClient,
-        userId: row.user_id,
-        timezone,
-        localDate,
-        slotTime,
-        completedToday,
-        subscriptions
+        row,
+        subscriptions: subscriptionsByUser.get(row.user_id),
+        now,
+        send
       });
-
       if (outcome === "sent") counters.sent += 1;
       if (outcome === "skipped") counters.skipped += 1;
       if (outcome === "failed") counters.failed += 1;
+    } catch (error) {
+      // One user's bad row must not stop everyone else's reminder.
+      counters.failed += 1;
+      console.error(`[reminders] dispatch failed for one user: ${error.message}`);
     }
-  }
+  });
 
   return counters;
 }
 
 module.exports = {
-  dispatchDueReminders
+  dispatchDueReminders,
+  makePushPayload
 };

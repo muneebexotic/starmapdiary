@@ -3,10 +3,10 @@ const { DEFAULT_REMINDER_TIMES } = require("../reminders/constants");
 const { coerceSettingsRow } = require("../reminders/status");
 const { getLocalNow, validateTimezone } = require("../reminders/time");
 const { computeStreak, normalizeLocalDates, addDays } = require("./compute");
+const { fetchAllRows } = require("../../lib/paginate");
 const { MILESTONES, RECENT_DAYS_WINDOW } = require("./constants");
 
 const LOCAL_DATES_RPC = "entry_local_dates";
-const FALLBACK_PAGE_SIZE = 1000;
 
 let rpcUnavailableLogged = false;
 
@@ -38,26 +38,20 @@ async function fetchLocalDatesViaRpc(scopedClient, timezone) {
 // Used until supabase/schema.sql has been applied to the project. Correct, just chattier:
 // it pulls timestamps and does the timezone conversion in Node instead.
 async function fetchLocalDatesViaScan(scopedClient, timezone) {
-  const dates = [];
-
-  for (let from = 0; ; from += FALLBACK_PAGE_SIZE) {
-    const { data, error } = await scopedClient
+  const rows = await fetchAllRows(({ count }) =>
+    scopedClient
       .from("diary_entries")
-      .select("created_at")
+      .select("created_at,id", count ? { count: "exact" } : undefined)
       .order("created_at", { ascending: true })
-      .range(from, from + FALLBACK_PAGE_SIZE - 1);
+      .order("id", { ascending: true })
+  );
 
-    if (error) throw new Error(error.message);
-
-    const rows = data || [];
-    for (let i = 0; i < rows.length; i += 1) {
-      const localDate = DateTime.fromISO(rows[i].created_at, { zone: "utc" })
-        .setZone(timezone)
-        .toISODate();
-      if (localDate) dates.push(localDate);
-    }
-
-    if (rows.length < FALLBACK_PAGE_SIZE) break;
+  const dates = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    const localDate = DateTime.fromISO(rows[i].created_at, { zone: "utc" })
+      .setZone(timezone)
+      .toISODate();
+    if (localDate) dates.push(localDate);
   }
 
   return dates;

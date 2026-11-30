@@ -1,12 +1,13 @@
 {
-  "name": "p2",
+  "name": "starmapdiary",
   "version": "1.0.0",
-  "description": "",
+  "description": "A private diary where every night you write becomes a star.",
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
     "test": "node --test \"test/**/*.test.js\"",
+    "seed": "node scripts/seed-history.js",
     "mcp:supabase": "mcp-server-supabase --project-ref %SUPABASE_PROJECT_REF%",
     "vendor:three": "node scripts/vendor-three.js",
     "vendor:fonts": "node scripts/vendor-fonts.js"

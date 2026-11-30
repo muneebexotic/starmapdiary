@@ -1,5 +1,5 @@
 const { DateTime } = require("luxon");
-const { DEFAULT_REMINDER_TIMES } = require("./constants");
+const { DEFAULT_REMINDER_TIMES, LEGACY_DEFAULT_SCHEDULES } = require("./constants");
 const { getNextDueAt, normalizeReminderTimes, toUtcBoundsForLocalDate, validateTimezone } = require("./time");
 
 async function getReminderSettingsRow(scopedClient, userId) {
@@ -39,10 +39,30 @@ async function hasCompletedEntryToday({ client, userId, timezone, now = DateTime
   return Array.isArray(data) && data.length > 0;
 }
 
-function coerceSettingsRow(row) {
-  const timezone = validateTimezone(row?.timezone) ? row.timezone : "UTC";
+function isLegacyDefault(times) {
+  return LEGACY_DEFAULT_SCHEDULES.some(
+    (legacy) => legacy.length === times.length && legacy.every((value, i) => value === times[i])
+  );
+}
+
+function readReminderTimes(stored) {
+  if (!Array.isArray(stored) || stored.length === 0) return [...DEFAULT_REMINDER_TIMES];
+  try {
+    const times = normalizeReminderTimes(stored);
+    return isLegacyDefault(times) ? [...DEFAULT_REMINDER_TIMES] : times;
+  } catch (_error) {
+    return [...DEFAULT_REMINDER_TIMES];
+  }
+}
+
+function coerceSettingsRow(row, { fallbackTimezone = "UTC" } = {}) {
+  const timezone = validateTimezone(row?.timezone)
+    ? row.timezone
+    : validateTimezone(fallbackTimezone)
+      ? fallbackTimezone
+      : "UTC";
   const enabled = row?.enabled !== false;
-  const reminderTimes = normalizeReminderTimes(row?.reminder_times || DEFAULT_REMINDER_TIMES);
+  const reminderTimes = readReminderTimes(row?.reminder_times);
 
   return {
     timezone,
@@ -51,8 +71,8 @@ function coerceSettingsRow(row) {
   };
 }
 
-async function computeReminderStatus({ scopedClient, userId, settingsRow }) {
-  const { timezone, enabled, reminderTimes } = coerceSettingsRow(settingsRow);
+async function computeReminderStatus({ scopedClient, userId, settingsRow, fallbackTimezone }) {
+  const { timezone, enabled, reminderTimes } = coerceSettingsRow(settingsRow, { fallbackTimezone });
   const completedToday = await hasCompletedEntryToday({
     client: scopedClient,
     userId,
@@ -66,7 +86,8 @@ async function computeReminderStatus({ scopedClient, userId, settingsRow }) {
     completedToday,
     nextDueAt,
     timezone,
-    enabled
+    enabled,
+    reminderTimes
   };
 }
 
@@ -74,5 +95,6 @@ module.exports = {
   getReminderSettingsRow,
   hasCompletedEntryToday,
   computeReminderStatus,
-  coerceSettingsRow
+  coerceSettingsRow,
+  readReminderTimes
 };

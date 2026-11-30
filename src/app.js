@@ -13,9 +13,16 @@ const cronRoutes = require("./routes/cron.routes");
 const app = express();
 const publicDir = path.resolve(__dirname, "..", "public");
 
+app.disable("x-powered-by");
 app.use(cors({ origin: env.frontendOrigin, credentials: false }));
 app.use(express.json({ limit: "1mb" }));
 app.use(express.static(publicDir));
+
+// Vercel serves this script itself in production. Running locally there is nothing to load, and
+// without this line the request would fall through to index.html and throw a parse error.
+app.get("/_vercel/speed-insights/script.js", (_req, res) => {
+  res.type("application/javascript").send("");
+});
 
 app.use("/api/health", healthRoutes);
 app.use("/api/auth", authRoutes);
@@ -33,8 +40,11 @@ app.use((err, _req, res, _next) => {
   res.status(500).json({ error: "Internal server error." });
 });
 
-app.use((_req, res) => {
-  res.sendFile(path.resolve(publicDir, "index.html"));
+// Unknown page paths get the app; unknown files get a real 404. Answering a missing script or
+// image with index.html hides the mistake and breaks in confusing ways.
+app.use((req, res) => {
+  if (path.extname(req.path)) return res.status(404).type("text/plain").send("Not found");
+  return res.sendFile(path.resolve(publicDir, "index.html"));
 });
 
 module.exports = { app };

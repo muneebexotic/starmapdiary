@@ -6,7 +6,9 @@ const DEFAULT_SETTINGS = { visible: true, celebratedMilestones: [] };
 
 // Returned inline with a saved entry so the client can play the reward beat without a second
 // round trip. Callers must treat a throw here as cosmetic — the entry is already saved.
-async function buildStreakAfterEntry({ scopedClient, userId, headerTimezone, graceEnabled, now }) {
+// `celebrate: false` is for deletions: a run that shrinks back onto a milestone number has not
+// reached anything.
+async function buildStreakAfterEntry({ scopedClient, userId, headerTimezone, graceEnabled, now, celebrate = true }) {
   const [settingsRow, streakSettings] = await Promise.all([
     getReminderSettingsRow(scopedClient, userId),
     getStreakSettings(scopedClient, userId).catch(() => DEFAULT_SETTINGS)
@@ -24,7 +26,7 @@ async function buildStreakAfterEntry({ scopedClient, userId, headerTimezone, gra
   const reached = getReachedMilestone(streak.current);
   const alreadyCelebrated = streakSettings.celebratedMilestones.includes(reached?.days);
 
-  if (!reached || !streak.visible || alreadyCelebrated) {
+  if (!celebrate || !reached || !streak.visible || alreadyCelebrated) {
     return { ...streak, milestoneReached: null };
   }
 
