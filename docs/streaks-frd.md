@@ -342,7 +342,9 @@ Errors follow the existing convention: `{ "error": "..." }` with 400/401. A stre
 
 `validateCreateEntryPayload` accepts a client-supplied `createdAt` and writes it straight to `diary_entries.created_at`. Once a streak depends on that column, a user (or anyone with their token) can fabricate an arbitrary streak by POSTing back-dated entries, and can also corrupt their own history by accident if their device clock is wrong.
 
-**Required change:** reject `createdAt` that differs from server time by more than **5 minutes** (400, `"Entry timestamp is out of range."`). `inserted_at` already records server truth and stays as the audit column. Existing rows are grandfathered — they predate the streak and were not written to game it.
+**Required change:** never store a `createdAt` that differs from server time by more than **5 minutes**. `inserted_at` already records server truth and stays as the audit column. Existing rows are grandfathered — they predate the streak and were not written to game it.
+
+> **Revised after launch.** This first shipped as a 400 (`"Entry timestamp is out of range."`). In practice that meant someone whose phone clock had drifted six minutes couldn't save anything, and their entry sat in the composer with an error. The server now keeps the client's time when it's within the window and uses its own clock when it isn't. Back-dating still can't build a streak, and nobody loses an entry to a bad clock.
 
 This is a small change to `src/domain/entries.js` and should land in the same phase as the streak read API, not after it.
 
@@ -539,8 +541,8 @@ The last three are the ones that decide whether this feature stays.
 | 13 | Missed day, but a rest day was already used 4 days ago | Not bridged → broken (R-2) |
 | 14 | `STREAK_GRACE_ENABLED=false` | Strict consecutive semantics; nothing else changes (R-6) |
 | 15 | Entry deleted from a mid-run day | Run splits on next read; no drift (S-6) |
-| 16 | Client POSTs `createdAt` 30 days in the past | 400, entry rejected (§7.6) |
-| 17 | Client clock 10 minutes fast | 400 with a clear message — better than silently corrupting history |
+| 16 | Client POSTs `createdAt` 30 days in the past | Saved with server time, so it counts for today only (§7.6) |
+| 17 | Client clock 10 minutes fast | Saved with server time; the entry is never refused (§7.6) |
 | 18 | Streak computation throws during `POST /api/entries` | Entry still saved, 201, `"streak": null` (§7.5) |
 | 19 | Offline / failed `GET /api/streak` | Pill hidden; no error toast; retry on next refresh cycle |
 | 20 | Date filter active | Trail hides with the other constellation lines (§8.1) |

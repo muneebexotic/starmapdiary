@@ -1,144 +1,183 @@
-# Star Map Diary (Supabase + Express)
+# Star Map Diary
 
-This setup uses:
-- Supabase Auth (email/password)
-- Supabase Postgres (`diary_entries` with RLS)
-- Express API for auth/session/token validation and entry CRUD
-- Existing Three.js SPA frontend served by Express
+A private diary that draws itself as a night sky. Every entry becomes a star, placed along a
+spiral by the time you wrote it, and nights written in a row are joined into a gold
+constellation. It runs at [starmapdiary.muscodes.com](https://starmapdiary.muscodes.com).
 
-## Why Express for this use case
-- Keeps auth/session flow and validation centralized as the app grows.
-- Avoids exposing business logic in the browser while still using Supabase RLS.
-- Makes it easier to add rate limiting, audit logs, moderation, or billing later.
+The frontend is plain HTML, CSS and ES modules with three.js for the sky. There's no build
+step: what's in `public/` is what gets served. Behind it sits a small Express API that talks
+to Supabase for accounts and storage. Vercel hosts it, and cron-job.org pokes the reminder job
+every fifteen minutes.
 
-## 1) Configure env
-1. Copy `.env.example` to `.env`
-2. Fill values:
-   - `SUPABASE_URL`
-   - `SUPABASE_ANON_KEY`
-   - `PUBLIC_SITE_URL` (where confirmation emails land — see "Email confirmation" below)
-   - `SUPABASE_SERVICE_ROLE_KEY` (required for cron reminder dispatch)
-   - `SUPABASE_PROJECT_REF`
-   - `SUPABASE_ACCESS_TOKEN` (for MCP tooling)
-   - `CRON_SECRET`
-   - `VAPID_PUBLIC_KEY`
-   - `VAPID_PRIVATE_KEY`
-   - `VAPID_SUBJECT`
-   - `REMINDERS_ENABLED=true|false`
+## Running it locally
 
-## 2) Apply DB schema
-Run SQL in Supabase SQL editor (or via MCP):
-- `supabase/schema.sql`
+You need Node 20 or newer and a Supabase project.
 
-## 3) Run app
 ```bash
 npm install
-npm start
 ```
-Open `http://localhost:3000`.
 
-## Run tests
+```bash
+cp .env.example .env
+```
+
+Fill in `.env` (the comments in it say what each value is for), then:
+
+```bash
+npm run dev
+```
+
+Open http://localhost:3000. `npm start` does the same without restarting on file changes.
+
+To get some history to look at, sign up through the app, then:
+
+```bash
+SEED_EMAIL=you@example.com SEED_PASSWORD=yourpassword npm run seed
+```
+
+That adds about three months of sample entries to that account. It writes straight to the
+database with the service-role key, because the API won't accept back-dated entries.
+
+## Setting up Supabase
+
+1. Run `supabase/schema.sql` in the SQL editor. It's written to be re-run, so do it again after
+   pulling changes to it. The latest version moves old reminder schedules onto the 9 PM default.
+2. Under **Authentication → URL Configuration**, set the Site URL to the app's address, and add
+   the same address to **Redirect URLs**. Confirmation and password-reset links land on
+   `PUBLIC_SITE_URL`, and Supabase silently ignores a redirect that isn't on that list. That's
+   the usual reason a link opens `localhost:3000` in production.
+3. Set up custom SMTP before anyone real signs up. The built-in mailer only delivers to members
+   of your Supabase team and only sends a couple of messages an hour. Set the
+   per-user minimum interval to 60 seconds to match the "Send it again" countdown in the app.
+4. The default **Confirm signup** and **Reset password** email templates work as they are.
+   If you've edited them, keep `{{ .ConfirmationURL }}` as the link.
+
+If you want an AI tool to see the database, `supabase/mcp-config.example.json` is a starting
+config for the Supabase MCP server. It needs `SUPABASE_ACCESS_TOKEN`; the app itself doesn't.
+
+## Accounts
+
+Sign-up, sign-in and password reset all go through `/api/auth/*`. The server holds no session
+of its own; the browser keeps the access and refresh tokens and renews quietly when the access
+token expires.
+
+- **Sign up** sends a confirmation link. Opening it signs you straight in. The response is the
+  same whether or not the address already has an account, so the form can't be used to find
+  out who's registered.
+- **Sign in** with an unconfirmed address shows the "check your email" screen again, with a
+  resend button, rather than a wrong-password error.
+- **Forgot password** mails a reset link (again, the same answer for any address). The link
+  opens a "Choose a new password" screen; nothing is stored in the browser until the new
+  password is saved, then you're signed in.
+- **Sign out** ends the session at Supabase too, and removes this browser's reminder
+  subscription so a shared device doesn't keep getting someone else's notifications.
+- If the server can't be reached, you stay signed in and the app retries. Only a refused
+  refresh token signs you out.
+
+## Reminders
+
+Reminders are web push notifications, switched on from the log. You get one nudge a night, at
+9 PM by default (changeable in the log), and only if you haven't written that day.
+
+You need a VAPID key pair once:
+
+```bash
+npx web-push generate-vapid-keys
+```
+
+Put both halves in the environment and keep them. Changing them breaks every existing
+subscription until that browser visits the site again.
+
+The job that sends them is `POST /api/cron/reminders-dispatch`. On Vercel's Hobby plan cron
+only runs daily, so it's triggered from [cron-job.org](https://cron-job.org) instead:
+
+- URL: `https://starmapdiary.muscodes.com/api/cron/reminders-dispatch`
+- Method: `POST`
+- Header: `Authorization: Bearer <CRON_SECRET>`
+- Every 15 minutes
+
+A healthy run answers `{ "ok": true, "counters": { ... } }`. Each run sends the most recent
+reminder time that has passed, provided it passed within the last 90 minutes. Missed slots are
+skipped, not replayed, and each person gets at most one notification per slot however often the
+job runs. Pushes expire after two hours, so a phone that was off all evening doesn't get a
+"tonight" nudge the next morning.
+
+On iPhone and iPad, web push only works once the site is added to the Home Screen. The app
+says so when someone tries to turn reminders on in Safari.
+
+## Streaks
+
+The streak isn't stored anywhere. It's worked out from `diary_entries` on each request, in the
+timezone the browser reports, so deleting an entry or changing timezone can never leave it
+wrong. One missed night is forgiven once a week (a "rest night"). Set `STREAK_GRACE_ENABLED=false`
+for strict counting. The full design is in [docs/streaks-frd.md](docs/streaks-frd.md).
+
+Entry timestamps come from the browser, but if one is more than five minutes off the server's
+clock the server uses its own time. That stops anyone back-dating a streak without refusing
+entries from phones with a drifting clock.
+
+## API
+
+All routes are under `/api`. Everything except auth and cron needs `Authorization: Bearer
+<access token>`. Sending `X-Client-Timezone` (an IANA name) lets the server get dates right
+for someone who hasn't saved reminder settings yet.
+
+| Route | What it does |
+| --- | --- |
+| `POST /auth/signup`, `/auth/login`, `/auth/refresh`, `/auth/logout` | The usual |
+| `POST /auth/resend-confirmation` | Another confirmation mail |
+| `POST /auth/forgot-password` | Mails a reset link |
+| `POST /auth/update-password` | Sets a new password using the reset link's token |
+| `GET /auth/me` | Who the token belongs to |
+| `GET /entries` | Every entry, oldest first |
+| `POST /entries` | Saves one; the response includes the updated streak |
+| `DELETE /entries/:id` | Deletes one; also returns the updated streak |
+| `GET /streak` | Current streak, history for the calendar, next milestone |
+| `PUT /streak/settings` | `{ "visible": false }` hides streaks (they keep counting) |
+| `GET /reminders/status` | Whether reminders are on, and at what time |
+| `PUT /reminders/settings` | Any of `timezone`, `enabled`, `reminderTimes` |
+| `GET /reminders/push/public-key` | VAPID public key for subscribing |
+| `POST /reminders/push/subscribe`, `/unsubscribe` | Registers or removes this browser |
+| `POST /cron/reminders-dispatch` | The reminder job (needs `CRON_SECRET`) |
+| `GET /health` | `{ "ok": true }` |
+
+## Deploying
+
+`vercel.json` serves `public/` as static files and sends `/api/*` to the Express app in
+`api/index.js`. Set the same environment variables in the Vercel project as in `.env`, with
+`PUBLIC_SITE_URL` and `FRONTEND_ORIGIN` both set to `https://starmapdiary.muscodes.com`.
+Pushing to `main` deploys.
+
+## Tests
+
 ```bash
 npm test
 ```
-Uses the built-in Node test runner — no extra dependencies.
 
-## Project structure
-- `src/`: backend app layers
-- `src/config`: environment parsing and validation
-- `src/lib`: Supabase client factories/helpers
-- `src/middleware`: cross-cutting request middleware
-- `src/domain`: domain validation/normalization logic
-- `src/routes`: API route modules by bounded context
-- `src/services`: feature logic (`reminders`, `streaks`)
-- `docs/`: feature design documents
-- `test/`: unit tests
-- `public/`: frontend static assets served by Express
-- `public/js`: browser code split by concern (`config`, `services`, `features`, `three`)
-- `public/styles`: CSS assets
+Node's built-in test runner, no extra packages. The tests cover the streak engine, reminder
+scheduling and dispatch (with an in-memory stand-in for Supabase), pagination, entry validation,
+and the browser's session handling.
 
-This separation keeps transport, business rules, and infrastructure decoupled, so features can be changed without rewriting unrelated layers.
+## Where things are
 
-## Streaks
-`GET /api/streak` returns the signed-in user's journaling streak. Send the browser's IANA
-timezone as an `X-Client-Timezone` header so a first-ever load is correct before reminder
-settings exist.
-
-The streak is derived from `diary_entries` on every read rather than stored as a counter, so
-existing history counts immediately and no backfill is needed. Design rationale, UX research
-and the remaining phases are in `docs/streaks-frd.md`.
-
-`POST /api/entries` returns the recomputed streak alongside the saved entry, so the client can
-extend the constellation trail and update the count without a second request. Consecutive
-journalling days are joined by a gold trail in the galaxy — the streak is something you watch
-yourself draw, not just a number.
-
-`PUT /api/streak/settings` with `{ "visible": false }` hides every streak surface. The streak
-keeps accruing while hidden, so turning it back on shows the real value. Users re-enable it
-from the "Show streaks" link in the date filter panel.
-
-Set `STREAK_GRACE_ENABLED=false` to disable automatic rest days and use strict
-consecutive-day counting.
-
-## Email confirmation
-
-A new account is held by Supabase until its address is confirmed, so sign-up finishes in an
-inbox rather than on the page. Three things have to agree or the link goes somewhere useless:
-
-1. `PUBLIC_SITE_URL` in this app's environment — sent as `emailRedirectTo` on signup and resend.
-2. **Site URL** in Supabase → Authentication → URL Configuration — the fallback when a request
-   carries no redirect, and the source of the `http://localhost:3000` links you get by default.
-3. **Redirect URLs** in the same screen — an allow-list. A `emailRedirectTo` that isn't listed
-   is silently ignored in favour of the Site URL, which is why a correct `PUBLIC_SITE_URL` can
-   still appear to do nothing.
-
-The link is verified by Supabase, which then redirects to the site with the finished session in
-the URL fragment (implicit flow — `src/lib/supabase.js` pins `flowType: "implicit"` because the
-sign-up call happens on this server while the link is opened in the reader's browser, so a PKCE
-verifier would have nowhere to meet its code). `readAuthHandoff()` in `public/js/app.js` reads
-that fragment, wipes it from the address bar, and boots straight into a signed-in app.
-
-- `POST /api/auth/signup` returns `{ confirmationSent: true, session: null }` when the address
-  needs confirming. An already-registered address returns exactly the same shape, so sign-up
-  can't be used to test which addresses have accounts.
-- `POST /api/auth/login` returns `403 { needsConfirmation: true }` for an unconfirmed address
-  rather than a generic 401, so the client can offer another mail instead of a dead end.
-- `POST /api/auth/resend-confirmation` sends another link. It reports success for everything
-  except a rate limit, for the same privacy reason as signup.
-
-Supabase's built-in SMTP only delivers to addresses on the project's team and is capped at a
-couple of messages an hour. Configure custom SMTP before real users sign up, or their
-confirmation mail is never sent at all.
-
-## 4) Supabase MCP
-Installed package:
-- `@supabase/mcp-server-supabase`
-
-Example MCP config:
-- `supabase/mcp-config.example.json`
-
-Run manually:
-```bash
-npx -y @supabase/mcp-server-supabase@latest --project-ref YOUR_PROJECT_REF
 ```
-with env var `SUPABASE_ACCESS_TOKEN` set.
+public/              everything the browser loads
+  js/app.js          wiring: auth screens, composer, reader, log
+  js/features/       streaks and reminders
+  js/three/          the sky: scene, layout, post-processing
+  styles/main.css    the only stylesheet
+  sw.js              service worker, only for push notifications
+src/                 the API
+  routes/            one file per area
+  services/          reminder and streak logic
+  lib/               Supabase clients, pagination
+supabase/schema.sql  tables, row-level security, the streak date function
+scripts/             vendoring three.js and fonts, seeding sample data
+docs/                the streaks design document
+design/              the interface design handoff
+test/                unit tests
+```
 
-## 5) Reminder System
-- APIs:
-  - `GET /api/reminders/status`
-  - `PUT /api/reminders/settings`
-  - `GET /api/reminders/push/public-key`
-  - `POST /api/reminders/push/subscribe`
-  - `POST /api/reminders/push/unsubscribe`
-  - `POST|GET /api/cron/reminders-dispatch` (protected by cron secret)
-- For production, set `CRON_SECRET` in Vercel so scheduler requests are authorized.
-
-### External Scheduler (cron-job.org)
-Use cron-job.org to trigger reminders every 15 minutes on Vercel Hobby:
-- URL: `https://YOUR_DOMAIN/api/cron/reminders-dispatch`
-- Method: `POST`
-- Header: `Authorization: Bearer YOUR_CRON_SECRET`
-- Schedule: every 15 minutes
-
-After setup, trigger one manual run and verify response includes:
-- `{ "ok": true, "counters": ... }`
+three.js and the two typefaces are copied into `public/vendor` by `npm run vendor:three` and
+`npm run vendor:fonts`, so the site loads nothing from third-party origins. Run them after
+bumping either package.
