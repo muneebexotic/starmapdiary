@@ -204,10 +204,27 @@
   </script>
   <script type="module" src="/js/app.js"></script>
 
-  <!-- Vercel Speed Insights -->
+  <!-- Vercel Web Analytics and Speed Insights. Links from confirmation and reset emails arrive
+       with the session in the URL fragment; the app wipes it straight away, but neither script
+       is ever handed a URL with a fragment in the first place. -->
   <script>
-    window.si = window.si || function () { (window.siq = window.siq || []).push(arguments); };
+    (function () {
+      function withoutFragment(event) {
+        try {
+          var url = new URL(event.url);
+          url.hash = "";
+          return Object.assign({}, event, { url: url.toString() });
+        } catch (_error) {
+          return event;
+        }
+      }
+      window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };
+      window.si = window.si || function () { (window.siq = window.siq || []).push(arguments); };
+      window.va("beforeSend", withoutFragment);
+      window.si("beforeSend", withoutFragment);
+    })();
   </script>
+  <script defer src="/_vercel/insights/script.js"></script>
   <script defer src="/_vercel/speed-insights/script.js"></script>
 </body>
 </html>

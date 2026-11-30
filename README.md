@@ -156,6 +156,13 @@ for someone who hasn't saved reminder settings yet.
 `PUBLIC_SITE_URL` and `FRONTEND_ORIGIN` both set to `https://starmapdiary.muscodes.com`.
 Pushing to `main` deploys.
 
+## Analytics
+
+The page loads Vercel Web Analytics and Speed Insights from `/_vercel/...`. Both also have to be
+switched on in the Vercel project (the **Analytics** and **Speed Insights** tabs), or the
+scripts load and record nothing. Email links arrive with the session in the URL fragment, so
+both are given a filter that drops the fragment before anything is sent.
+
 ## Tests
 
 ```bash
