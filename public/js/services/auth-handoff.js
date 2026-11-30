@@ -25,8 +25,10 @@ export function parseAuthHandoff(hash) {
 
   // A link that was already opened, or opened too late, is the failure that actually happens —
   // and it has a specific way out, so it gets its own sentence rather than Supabase's wording.
+  // The same fragment comes back for confirmation and password-reset links, so the way out
+  // covers both: signing in re-offers the confirmation mail, "Forgot password?" a new reset link.
   if (params.get("error_code") === "otp_expired") {
-    return { error: "That link has expired. Sign in and we'll send a fresh one." };
+    return { error: "That link has expired or was already used. Sign in below, or ask for a new reset link." };
   }
 
   return {

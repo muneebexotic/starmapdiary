@@ -1,3 +1,6 @@
+// Only here to receive reminders. Nothing is cached: the diary is useless offline anyway, and a
+// stale cached app is a worse failure than a network error.
+
 self.addEventListener("install", () => {
   self.skipWaiting();
 });
@@ -6,26 +9,31 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(self.clients.claim());
 });
 
-self.addEventListener("push", (event) => {
-  const fallback = {
-    title: "Star Map Diary Reminder",
-    body: "Your entry for today is still pending.",
-    data: { url: "/" }
-  };
+const FALLBACK = {
+  title: "Star Map Diary",
+  body: "Tonight is still open. A line or two is enough.",
+  tag: "nightly-reminder",
+  data: { url: "/" }
+};
 
-  let payload = fallback;
+self.addEventListener("push", (event) => {
+  let payload = FALLBACK;
 
   try {
-    payload = event.data ? { ...fallback, ...event.data.json() } : fallback;
+    payload = event.data ? { ...FALLBACK, ...event.data.json() } : FALLBACK;
   } catch (_error) {
-    payload = fallback;
+    payload = FALLBACK;
   }
 
   event.waitUntil(
     self.registration.showNotification(payload.title, {
       body: payload.body,
-      badge: "/favicon.ico",
-      icon: "/favicon.ico",
+      icon: "/icons/icon-192.png",
+      badge: "/icons/badge-96.png",
+      // Same tag replaces rather than stacks, so a phone that was off all evening shows one
+      // reminder, not three.
+      tag: payload.tag,
+      renotify: false,
       data: payload.data || { url: "/" }
     })
   );
@@ -33,22 +41,17 @@ self.addEventListener("push", (event) => {
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const targetUrl = event.notification?.data?.url || "/";
+  const targetUrl = new URL(event.notification?.data?.url || "/", self.location.origin).href;
 
   event.waitUntil(
-    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
-      for (let i = 0; i < clients.length; i += 1) {
-        const client = clients[i];
-        if ("focus" in client) {
-          client.navigate(targetUrl);
-          return client.focus();
-        }
-      }
-
-      if (self.clients.openWindow) {
-        return self.clients.openWindow(targetUrl);
-      }
+    (async () => {
+      const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      // An open diary is better than a second copy of it. navigate() is not used here: it throws
+      // on a window this worker doesn't control, which used to leave the tap doing nothing.
+      const existing = windows.find((client) => new URL(client.url).origin === self.location.origin);
+      if (existing && "focus" in existing) return existing.focus();
+      if (self.clients.openWindow) return self.clients.openWindow(targetUrl);
       return null;
-    })
+    })()
   );
 });

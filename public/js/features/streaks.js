@@ -63,12 +63,14 @@ function nightLabel(day, isToday) {
 }
 
 export class StreakManager {
-  constructor({ api, elements, setMessage, trail = NO_TRAIL, onSelectNight }) {
+  constructor({ api, elements, setMessage, trail = NO_TRAIL, onSelectNight, onStatusChange = null }) {
     this.api = api;
     this.elements = elements;
     this.setMessage = setMessage;
     this.trail = trail;
     this.onSelectNight = onSelectNight;
+    this.onStatusChange = onStatusChange;
+    this.saving = false;
 
     this.status = null;
     this.filterDay = null;
@@ -83,7 +85,7 @@ export class StreakManager {
 
   async start() {
     this.stop();
-    if (!this.api.token) return;
+    if (!this.api.token && !this.api.refreshToken) return;
 
     this.attachEvents();
     await this.refresh();
@@ -126,14 +128,15 @@ export class StreakManager {
   /**
    * The reward beat. `streak` is what POST /api/entries returns alongside the entry, so the
    * trail and the counts update without a second round trip; a refetch covers the case where
-   * the server could not build it.
+   * the server could not build it. The trail only grows on the first entry of a day, so a
+   * second entry the same night doesn't replay yesterday's segment.
    */
-  async onEntrySaved(streak = null) {
+  async onEntrySaved(streak = null, { newDay = true } = {}) {
     await this.refresh({ announce: true, status: streak });
 
     if (!this.status || !this.status.visible) return;
 
-    this.trail.playDraw();
+    if (newDay) this.trail.playDraw();
 
     if (this.status.milestoneReached) {
       this.showMilestone(this.status.milestoneReached);
@@ -142,15 +145,17 @@ export class StreakManager {
   }
 
   async refresh({ announce = false, status = null } = {}) {
-    if (!this.api.token) return;
+    if (!this.api.token && !this.api.refreshToken) return;
 
     try {
       this.status = status || (await this.api.get("/streak"));
       this.render({ announce });
       this.trail.setData(this.status);
+      this.onStatusChange?.(this.status);
     } catch (_error) {
-      // A streak failure is never worth interrupting the diary for.
-      this.clearMeta();
+      // A streak failure is never worth interrupting the diary for. The last good status stays
+      // on screen rather than blanking on a passing network blip.
+      if (!this.status) this.clearMeta();
     }
   }
 
@@ -254,9 +259,12 @@ export class StreakManager {
       grid.appendChild(cell);
     }
 
+    const anyWritten = days.some((day) => day.logged);
     this.elements.logCaption.textContent = this.filterDay
       ? "Showing one night. Tap it again for the whole sky."
-      : "Tap a night to show only its stars.";
+      : anyWritten
+        ? "Tap a night to show only its stars."
+        : "Nights you write will light up here.";
   }
 
   // The date filter and the streak grid were always the same list — "your recent nights" — so
@@ -293,14 +301,19 @@ export class StreakManager {
   }
 
   async handleSwitchClick() {
-    if (!this.status) return;
+    if (!this.status || this.saving) return;
     const visible = !this.status.visible;
 
+    this.saving = true;
+    this.elements.streakSwitch.setAttribute("aria-busy", "true");
     try {
       await this.api.put("/streak/settings", { visible });
     } catch (error) {
-      this.setMessage(error.message || "Could not update streak settings.");
+      this.setMessage(error.message || "Could not update streak settings.", { alert: true });
       return;
+    } finally {
+      this.saving = false;
+      this.elements.streakSwitch.setAttribute("aria-busy", "false");
     }
 
     // The streak kept counting while hidden, so switching back on shows the real number.

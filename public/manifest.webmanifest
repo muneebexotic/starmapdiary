@@ -1,9 +1,18 @@
 {
+  "id": "/",
   "name": "Star Map Diary",
   "short_name": "Star Diary",
+  "description": "A private diary where every night you write becomes a star.",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
-  "background_color": "#03050f",
-  "theme_color": "#03050f",
-  "description": "A personal journal rendered as a living constellation."
+  "orientation": "any",
+  "background_color": "#02030a",
+  "theme_color": "#02030a",
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "/icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
 }

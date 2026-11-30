@@ -46,7 +46,11 @@ const MAX_SENTIMENT_LINK_DISTANCE = 34;
 const MOUSE_PICK_PX = 16;
 const TOUCH_PICK_PX = 28;
 const LONG_PRESS_MS = 380;
-const PREVIEW_HOLD_MS = 2800;
+// A glimpse on touch stays long enough to read eighty characters and decide to tap it.
+const PREVIEW_HOLD_MS = 4200;
+// A press that travels further than this is a drag to orbit, not a click on a star.
+const CLICK_SLOP_PX = 6;
+const CLICK_MAX_MS = 600;
 
 export class SceneManager {
   constructor({ container, tooltip, onStarSelected }) {
@@ -84,6 +88,15 @@ export class SceneManager {
     this.controls.maxDistance = 520;
     this.controls.autoRotate = true;
     this.controls.autoRotateSpeed = 0.22;
+    // The orbit centre is owned by the framing and the idle drift. Panning fought both — the
+    // drift snapped it back every frame — so it only ever looked broken.
+    this.controls.enablePan = false;
+    // Once someone has turned or zoomed the sky, the view is theirs: content changes stop
+    // re-framing it. OrbitControls' own "start" event fires on a plain tap too, so real drags
+    // are detected from pointer travel instead (see handlePointerMove).
+    this.userMovedCamera = false;
+    this.pressOrigin = null;
+    this.renderer.domElement.addEventListener("wheel", () => this.markCameraMoved(), { passive: true });
 
     // No lights: every material in this scene (sprites, points, lines) is unlit, so the
     // AmbientLight and PointLight that used to be here contributed nothing to any pixel.
@@ -96,7 +109,24 @@ export class SceneManager {
     this.hoveredStar = null;
     this.hoveredEntry = null;
     this.pointerClient = { x: -9999, y: -9999 };
+    // Hover only counts while the pointer is actually over the sky. Over the log, the deck or
+    // the reader, a star underneath must not throw up a preview.
+    this.pointerOnCanvas = false;
+    this.overlayOpen = false;
+    this.mouseDown = null;
     this.previewTimer = null;
+    this.previewEntry = null;
+    // The orbit centre without the idle wobble added, so the wobble can pause and resume
+    // without the view jumping.
+    this.orbitCentre = new this.THREE.Vector3();
+    this.driftClock = 0;
+    this.lastFrameAt = performance.now();
+    this.flight = null;
+    // Pixels at the bottom of the screen covered by the deck. The projection is shifted so the
+    // galaxy centres in the open sky above it rather than behind the composer.
+    this.bottomInset = 0;
+    this.targetBottomInset = 0;
+    this.batching = false;
     this.filterDate = null;
     this.constellationTargetOpacity = 0.11;
     this._resizeTimer = null;
@@ -142,14 +172,17 @@ export class SceneManager {
     this.handleResize = this.handleResize.bind(this);
     this.handlePointerMove = this.handlePointerMove.bind(this);
     this.handlePointerDown = this.handlePointerDown.bind(this);
-
     this.handlePointerUp = this.handlePointerUp.bind(this);
+    this.handlePointerLeave = this.handlePointerLeave.bind(this);
+    this.handlePreviewTap = this.handlePreviewTap.bind(this);
 
     window.addEventListener("resize", this.handleResize);
     window.addEventListener("pointermove", this.handlePointerMove);
     window.addEventListener("pointerdown", this.handlePointerDown);
     window.addEventListener("pointerup", this.handlePointerUp);
     window.addEventListener("pointercancel", this.handlePointerUp);
+    document.documentElement.addEventListener("pointerleave", this.handlePointerLeave);
+    this.tooltip.addEventListener("click", this.handlePreviewTap);
 
     this.animate();
   }
@@ -182,12 +215,64 @@ export class SceneManager {
       star.userData.entry.position = next;
       star.position.set(next.x, next.y, next.z);
     }
+    // The sentiment links were drawn between the old positions.
+    this.rebuildConstellationLinks();
     this.rebuildStreakTrail();
+  }
+
+  // Half-angle tangents of the part of the view that is open sky — above the deck, not the
+  // whole canvas. See applyViewOffset for where the (h + inset) comes from.
+  visibleTangents() {
+    const tanHalfFov = Math.tan(this.THREE.MathUtils.degToRad(this.camera.fov) / 2);
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+    const inset = Math.min(this.targetBottomInset, height * 0.45);
+    const virtualHeight = height + inset;
+    return {
+      tanV: (tanHalfFov * (height - inset)) / virtualHeight,
+      tanH: (tanHalfFov * width) / virtualHeight
+    };
+  }
+
+  // Distance at which every star stays on screen. Fitted along the camera's own right and up
+  // axes rather than with a bounding sphere, which would treat this thin inclined arm as a ball
+  // and park the camera twice as far away as it needs to be. The sky turns on its own, so the
+  // fit is checked at eight headings around the orbit, not just the current one; otherwise an
+  // arm that fits now swings off the side of a phone a few seconds later.
+  fitDistance(centre) {
+    const { tanV, tanH } = this.visibleTangents();
+    const yAxis = new this.THREE.Vector3(0, 1, 0);
+    const baseForward = this.camera.position.clone().sub(this.controls.target);
+    if (baseForward.lengthSq() < 1e-6) baseForward.set(0, 0.47, 0.88);
+    baseForward.normalize();
+
+    const offset = new this.THREE.Vector3();
+    let required = 60;
+
+    for (let step = 0; step < 8; step += 1) {
+      const forward = baseForward.clone().applyAxisAngle(yAxis, (step * Math.PI) / 4);
+      const right = new this.THREE.Vector3().crossVectors(this.camera.up, forward).normalize();
+      const up = new this.THREE.Vector3().crossVectors(forward, right).normalize();
+
+      // Solved per star because the camera is perspective and the arm has depth: a star nearer
+      // the camera projects further out. For each star |lateral| <= (d - towardCamera) * tan.
+      for (let i = 0; i < this.diaryStars.length; i += 1) {
+        offset.copy(this.diaryStars[i].position).sub(centre);
+        const towardCamera = offset.dot(forward);
+        required = Math.max(
+          required,
+          towardCamera + Math.abs(offset.dot(up)) / tanV,
+          towardCamera + Math.abs(offset.dot(right)) / tanH
+        );
+      }
+    }
+
+    return this.THREE.MathUtils.clamp(required * 1.12, 60, 470);
   }
 
   // Frames whatever history exists, so three entries and five years both open well composed.
   updateContentFraming() {
-    if (this.diaryStars.length === 0) return;
+    if (this.batching || this.diaryStars.length === 0) return;
 
     const centre = new this.THREE.Vector3();
     for (let i = 0; i < this.diaryStars.length; i += 1) centre.add(this.diaryStars[i].position);
@@ -200,36 +285,88 @@ export class SceneManager {
     }
     this.contentRadius = radius;
 
-    // Only re-aim while the opening flight is still running; after that the view is the user's.
-    if (!this.intro) return;
-    this.controls.target.copy(centre);
+    // After someone has moved the camera themselves, new stars never yank it somewhere else.
+    if (this.userMovedCamera) return;
 
-    // Fit to how wide and how tall the galaxy actually lands on screen, measured along the
-    // camera's own right and up axes. A bounding sphere would treat this thin inclined arm as
-    // if it were a ball and park the camera roughly twice as far away as it needs to be.
-    const forward = this.camera.position.clone().sub(centre).normalize();
-    const right = new this.THREE.Vector3().crossVectors(this.camera.up, forward).normalize();
-    const up = new this.THREE.Vector3().crossVectors(forward, right).normalize();
+    const distance = this.fitDistance(centre);
 
-    const tanV = Math.tan(this.THREE.MathUtils.degToRad(this.camera.fov) / 2);
-    const tanH = tanV * this.camera.aspect;
-
-    // Solved per star, because the camera is perspective and this arm has real depth: a star
-    // nearer the camera projects further out, so fitting on lateral extent alone crops it.
-    // For each star, |lateral| <= (distance - depthTowardCamera) * tan(halfFov).
-    const offset = new this.THREE.Vector3();
-    let required = 60;
-    for (let i = 0; i < this.diaryStars.length; i += 1) {
-      offset.copy(this.diaryStars[i].position).sub(centre);
-      const towardCamera = offset.dot(forward);
-      required = Math.max(
-        required,
-        towardCamera + Math.abs(offset.dot(up)) / tanV,
-        towardCamera + Math.abs(offset.dot(right)) / tanH
-      );
+    if (this.intro) {
+      this.orbitCentre.copy(centre);
+      this.intro.to = distance;
+      return;
     }
 
-    this.intro.to = this.THREE.MathUtils.clamp(required * 1.2, 60, 460);
+    this.flyTo(centre, distance);
+  }
+
+  // Eases the orbit centre and distance together. Reduced motion jumps straight there.
+  flyTo(centre, distance) {
+    const fromDistance = this.camera.position.distanceTo(this.controls.target);
+    if (!this.quality.cameraMotion) {
+      this.orbitCentre.copy(centre);
+      this.controls.target.copy(centre);
+      this.setCameraDistance(distance);
+      return;
+    }
+
+    this.flight = {
+      start: performance.now(),
+      duration: 1400,
+      fromCentre: this.orbitCentre.clone(),
+      toCentre: centre.clone(),
+      fromDistance,
+      toDistance: distance
+    };
+  }
+
+  setCameraDistance(distance) {
+    const direction = this.camera.position.clone().sub(this.controls.target);
+    if (direction.lengthSq() < 1e-6) direction.set(0, 0.47, 0.88);
+    direction.normalize();
+    this.camera.position.copy(this.controls.target).add(direction.multiplyScalar(distance));
+  }
+
+  updateFlight(now) {
+    if (!this.flight) return;
+    const { start, duration, fromCentre, toCentre, fromDistance, toDistance } = this.flight;
+    const progress = Math.min(1, (now - start) / duration);
+    const eased = 1 - Math.pow(1 - progress, 3);
+
+    this.orbitCentre.lerpVectors(fromCentre, toCentre, eased);
+    if (!this.driftEnabled || !this.quality.cameraMotion) this.controls.target.copy(this.orbitCentre);
+    this.setCameraDistance(this.THREE.MathUtils.lerp(fromDistance, toDistance, eased));
+
+    if (progress >= 1) this.flight = null;
+  }
+
+  // The deck covers the bottom of the canvas. Rendering the canvas as the top slice of a taller
+  // virtual image moves the projection centre up by half the covered height, so whatever the
+  // camera looks at sits in the middle of the open sky. Changes ease in, so hiding the
+  // interface glides rather than jumps.
+  setBottomInset(px) {
+    this.targetBottomInset = Math.max(0, Math.round(px));
+  }
+
+  applyViewOffset() {
+    const target = Math.min(this.targetBottomInset, window.innerHeight * 0.45);
+    if (Math.abs(target - this.bottomInset) < 0.5 && this.viewOffsetApplied) return;
+
+    this.bottomInset = this.quality.cameraMotion
+      ? this.bottomInset + (target - this.bottomInset) * 0.08
+      : target;
+    if (Math.abs(target - this.bottomInset) < 0.5) this.bottomInset = target;
+
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+    const inset = Math.round(this.bottomInset);
+    if (inset <= 0) {
+      this.camera.aspect = width / height;
+      this.camera.clearViewOffset();
+    } else {
+      // Sets the camera's aspect to the virtual image's and updates the projection itself.
+      this.camera.setViewOffset(width, height + inset, 0, inset, width, height);
+    }
+    this.viewOffsetApplied = true;
   }
 
   filterByDate(dateStr) {
@@ -255,8 +392,7 @@ export class SceneManager {
   clearEntries() {
     this.filterDate = null;
     this.constellationTargetOpacity = 0.11;
-    this.hoveredStar = null;
-    this.tooltip.style.opacity = "0";
+    this.clearHover();
 
     this.streakData = null;
     this.layoutEpochMs = null;
@@ -271,14 +407,73 @@ export class SceneManager {
       if (star.material?.dispose) star.material.dispose();
     }
 
+    this.disposeConstellationLinks();
+    this.diaryEntries.length = 0;
+    // The next person to sign in on this screen gets their own sky framed for them.
+    this.userMovedCamera = false;
+  }
+
+  // Loading a whole history one star at a time re-framed the camera after every star, which is
+  // quadratic in the size of the diary. A batch frames once at the end.
+  addEntries(entries) {
+    this.batching = true;
+    try {
+      for (let i = 0; i < entries.length; i += 1) this.addEntry(entries[i]);
+    } finally {
+      this.batching = false;
+    }
+    this.updateContentFraming();
+  }
+
+  removeEntry(entryId) {
+    const index = this.diaryStars.findIndex((star) => star.userData.entry.id === entryId);
+    if (index < 0) return false;
+
+    const [star] = this.diaryStars.splice(index, 1);
+    this.scene.remove(star);
+    star.material?.dispose?.();
+
+    const entryIndex = this.diaryEntries.findIndex((entry) => entry.id === entryId);
+    if (entryIndex >= 0) this.diaryEntries.splice(entryIndex, 1);
+    if (this.hoveredEntry?.id === entryId || this.previewEntry?.id === entryId) this.clearHover();
+
+    // The earliest entry anchors the spiral. Losing it moves the anchor, and with it every star.
+    const earliest = this.diaryEntries.reduce(
+      (min, entry) => Math.min(min, Date.parse(entry.createdAt)),
+      Number.POSITIVE_INFINITY
+    );
+    const nextEpoch = Number.isFinite(earliest) ? earliest : null;
+
+    if (nextEpoch !== this.layoutEpochMs) {
+      this.layoutEpochMs = nextEpoch;
+      this.relayoutAll();
+    } else {
+      this.rebuildConstellationLinks();
+      this.rebuildStreakTrail();
+    }
+
+    this.updateContentFraming();
+    return true;
+  }
+
+  disposeConstellationLinks() {
     while (this.constellationGroup.children.length > 0) {
       const line = this.constellationGroup.children[0];
       this.constellationGroup.remove(line);
       if (line.geometry) line.geometry.dispose();
       if (line.material) line.material.dispose();
     }
+  }
 
-    this.diaryEntries.length = 0;
+  // Replays the links in the order the stars arrived, so the result matches a fresh load.
+  rebuildConstellationLinks() {
+    this.disposeConstellationLinks();
+    const placed = this.diaryStars;
+    this.diaryStars = [];
+    for (let i = 0; i < placed.length; i += 1) {
+      this.diaryStars.push(placed[i]);
+      this.addConstellationLinks(placed[i]);
+    }
   }
 
   addEntry(entry) {
@@ -330,10 +525,11 @@ export class SceneManager {
   handleResize() {
     clearTimeout(this._resizeTimer);
     this._resizeTimer = setTimeout(() => {
-      this.camera.aspect = window.innerWidth / window.innerHeight;
-      this.camera.updateProjectionMatrix();
       this.renderer.setSize(window.innerWidth, window.innerHeight);
       this.post.setSize(window.innerWidth, window.innerHeight);
+      this.viewOffsetApplied = false;
+      this.bottomInset = Math.min(this.targetBottomInset, window.innerHeight * 0.45);
+      this.applyViewOffset();
     }, 80);
   }
 
@@ -342,12 +538,15 @@ export class SceneManager {
   updateCameraIntro(now) {
     if (!this.intro) return;
 
+    // Someone grabbed the sky mid-flight: stop flying and let them have it.
+    if (this.userMovedCamera) {
+      this.intro = null;
+      return;
+    }
+
     const progress = Math.min(1, (now - this.intro.start) / this.intro.duration);
     const eased = 1 - Math.pow(1 - progress, 3);
-    const distance = this.THREE.MathUtils.lerp(this.intro.from, this.intro.to, eased);
-
-    const direction = this.camera.position.clone().sub(this.controls.target).normalize();
-    this.camera.position.copy(this.controls.target).add(direction.multiplyScalar(distance));
+    this.setCameraDistance(this.THREE.MathUtils.lerp(this.intro.from, this.intro.to, eased));
 
     if (progress >= 1) this.intro = null;
   }
@@ -356,9 +555,21 @@ export class SceneManager {
     window.clearTimeout(this.previewTimer);
     this.hoveredEntry = null;
     this.hoveredStar = null;
+    this.previewEntry = null;
     this.tooltip.style.opacity = "0";
+    this.tooltip.classList.remove("is-tappable");
     this.tooltip.setAttribute("aria-hidden", "true");
-    document.body.style.cursor = "default";
+    document.body.style.cursor = "";
+  }
+
+  // The reader and the log sit over the canvas; while either is open the sky takes no hover.
+  setOverlayOpen(open) {
+    this.overlayOpen = open;
+    if (open) {
+      this.clearHover();
+      this.clearLongPress();
+      this.mouseDown = null;
+    }
   }
 
   handlePointerMove(event) {
@@ -367,6 +578,14 @@ export class SceneManager {
 
     this.pointerClient.x = event.clientX;
     this.pointerClient.y = event.clientY;
+    this.pointerOnCanvas = event.target === this.renderer.domElement;
+
+    if (
+      this.pressOrigin &&
+      Math.hypot(event.clientX - this.pressOrigin.x, event.clientY - this.pressOrigin.y) > CLICK_SLOP_PX
+    ) {
+      this.markCameraMoved();
+    }
 
     // Moving means orbiting, not pressing.
     if (this.touch.pending) {
@@ -374,7 +593,25 @@ export class SceneManager {
         Math.abs(event.clientX - this.touch.pending.x) + Math.abs(event.clientY - this.touch.pending.y);
       if (moved > 10) this.clearLongPress();
     }
+  }
 
+  markCameraMoved() {
+    this.userMovedCamera = true;
+    this.flight = null;
+  }
+
+  handlePointerLeave() {
+    this.pointerOnCanvas = false;
+    if (this.hoverTracking && this.hoveredEntry) this.clearHover();
+  }
+
+  // On touch the glimpse card can be tapped to open the night it shows.
+  handlePreviewTap(event) {
+    if (!this.previewEntry || !this.tooltip.classList.contains("is-tappable")) return;
+    event.preventDefault();
+    const entry = this.previewEntry;
+    this.clearHover();
+    if (this.onStarSelected) this.onStarSelected(entry);
   }
 
   // Screen-space picking, not a raycast. A raycast against a sprite only hits its actual
@@ -406,37 +643,72 @@ export class SceneManager {
   }
 
   handlePointerDown(event) {
-    if (event.target !== this.renderer.domElement) return;
+    if (event.target !== this.renderer.domElement || this.overlayOpen) return;
 
-    // Touch: a tap glimpses, a long press opens. Both are decided on the way up or on the timer,
-    // never on the way down, so a drag can still orbit the sky.
+    if (event.isPrimary) this.pressOrigin = { x: event.clientX, y: event.clientY };
+    // A second finger means a pinch, which always moves the camera.
+    else this.markCameraMoved();
+
+    // Touch: a tap glimpses, a second tap (or a long press) opens. Decided on the way up or on
+    // the timer, never on the way down, so a drag can still orbit the sky.
     if (event.pointerType === "touch") {
       this.clearLongPress();
+      if (!event.isPrimary) return;
       this.touch.pending = { x: event.clientX, y: event.clientY };
       this.touch.longPressed = false;
       this.touch.timer = window.setTimeout(() => this.openFromLongPress(), LONG_PRESS_MS);
       return;
     }
 
-    // Pointing device: a click opens.
-    const entry = this.pickEntryAt(event.clientX, event.clientY, MOUSE_PICK_PX);
-    if (entry && this.onStarSelected) this.onStarSelected(entry);
+    // Pointing device: a click opens, but only once the button comes back up without the
+    // pointer having travelled. Opening on the way down meant a drag that happened to start
+    // on a star opened it instead of turning the sky.
+    if (event.button === 0) {
+      this.mouseDown = { x: event.clientX, y: event.clientY, at: performance.now() };
+    }
   }
 
   handlePointerUp(event) {
-    if (event.pointerType !== "touch") return;
+    const pressOrigin = this.pressOrigin;
+    if (event.isPrimary) this.pressOrigin = null;
+
+    if (event.pointerType !== "touch") {
+      const down = this.mouseDown;
+      this.mouseDown = null;
+      if (!down || event.type === "pointercancel" || this.overlayOpen) return;
+
+      const travelled = Math.hypot(event.clientX - down.x, event.clientY - down.y);
+      if (travelled > CLICK_SLOP_PX || performance.now() - down.at > CLICK_MAX_MS) return;
+
+      const entry = this.pickEntryAt(event.clientX, event.clientY, MOUSE_PICK_PX);
+      if (entry && this.onStarSelected) {
+        this.clearHover();
+        this.onStarSelected(entry);
+      }
+      return;
+    }
 
     const pending = this.touch.pending;
     const longPressed = this.touch.longPressed;
     this.clearLongPress();
 
     // The long press already opened the night; the lift means nothing more.
-    if (longPressed || !pending || event.type === "pointercancel") return;
+    if (longPressed || !pending || !pressOrigin || event.type === "pointercancel") return;
 
-    // A tap glimpses.
     const entry = this.pickEntryAt(pending.x, pending.y, TOUCH_PICK_PX);
-    if (entry) this.showPreview(entry, pending.x, pending.y, { autoHide: true });
-    else this.clearHover();
+    if (!entry) {
+      this.clearHover();
+      return;
+    }
+
+    // Tapping the star that is already showing its glimpse reads it.
+    if (this.previewEntry && this.previewEntry.id === entry.id) {
+      this.clearHover();
+      if (this.onStarSelected) this.onStarSelected(entry);
+      return;
+    }
+
+    this.showPreview(entry, pending.x, pending.y, { autoHide: true });
   }
 
   openFromLongPress() {
@@ -457,22 +729,17 @@ export class SceneManager {
     this.touch.pending = null;
   }
 
-  showLongPressPreview() {
-    const pending = this.touch.pending;
-    if (!pending) return;
-
-    const entry = this.entryAt(pending.x, pending.y);
-    if (!entry) return;
-
-    this.touch.longPressed = true;
-    this.showPreview(entry, pending.x, pending.y);
-  }
-
-  // Clamped so the card never hangs off either edge.
+  // Clamped so the card never hangs off either edge, and flipped below the pointer when there
+  // isn't room above it.
   positionPreview(clientX, clientY) {
-    const clamped = Math.min(Math.max(clientX, 150), window.innerWidth - 150);
+    const halfWidth = Math.min(this.tooltip.offsetWidth || 300, window.innerWidth - 24) / 2;
+    const margin = 12;
+    const clamped = Math.min(Math.max(clientX, halfWidth + margin), window.innerWidth - halfWidth - margin);
+    const above = clientY - (this.tooltip.offsetHeight || 90) - 26 >= margin;
+
     this.tooltip.style.left = `${clamped}px`;
     this.tooltip.style.top = `${clientY}px`;
+    this.tooltip.classList.toggle("below", !above);
   }
 
   // Shared by hover and tap: first 80 characters, then the mood dot and the date.
@@ -486,8 +753,11 @@ export class SceneManager {
     this.tooltip.innerHTML =
       `<span class="preview-text">${escapeHtml(buildEntryPreview(entry.text))}</span>` +
       `<span class="preview-meta"><i style="background:${cfg.color};box-shadow:0 0 12px ${cfg.color}"></i>` +
-      `${escapeHtml(when)} · ${escapeHtml(cfg.label)}</span>`;
+      `${escapeHtml(when)} · ${escapeHtml(cfg.label)}</span>` +
+      (autoHide ? `<span class="preview-action">Tap to read</span>` : "");
 
+    this.previewEntry = entry;
+    this.tooltip.classList.toggle("is-tappable", autoHide);
     this.positionPreview(clientX, clientY);
     this.tooltip.style.opacity = "1";
     this.tooltip.setAttribute("aria-hidden", "false");
@@ -502,6 +772,11 @@ export class SceneManager {
   updateHoverState() {
     if (!this.hoverTracking) return;
 
+    if (!this.pointerOnCanvas || this.overlayOpen || this.mouseDown) {
+      if (this.hoveredEntry) this.clearHover();
+      return;
+    }
+
     const entry = this.pickEntryAt(this.pointerClient.x, this.pointerClient.y, MOUSE_PICK_PX);
 
     if (entry) {
@@ -512,7 +787,7 @@ export class SceneManager {
         this.positionPreview(this.pointerClient.x, this.pointerClient.y);
       }
       document.body.style.cursor = "pointer";
-    } else if (this.hoveredEntry) {
+    } else if (this.hoveredEntry || this.previewEntry) {
       this.hoveredEntry = null;
       this.clearHover();
     }
@@ -874,12 +1149,23 @@ export class SceneManager {
       }
     }
 
+    const delta = Math.min(0.1, (now - this.lastFrameAt) / 1000);
+    this.lastFrameAt = now;
+
+    this.applyViewOffset();
+    this.updateFlight(now);
+
     // A very slow drift of the orbit centre keeps the composition alive when nobody is
-    // touching it, without ever moving enough to feel like the page is doing something.
+    // touching it, without ever moving enough to feel like the page is doing something. Its
+    // clock only runs while drifting, so pausing for the reader and resuming doesn't jump.
     if (this.quality.cameraMotion && this.driftEnabled) {
-      this.controls.target.y = this.contentCentre.y + Math.sin(t * 0.06) * 2.6;
-      this.controls.target.x = this.contentCentre.x + Math.cos(t * 0.043) * 1.8;
-      this.controls.target.z = this.contentCentre.z;
+      this.driftClock += delta;
+      const d = this.driftClock;
+      this.controls.target.set(
+        this.orbitCentre.x + Math.cos(d * 0.043) * 1.8 - 1.8,
+        this.orbitCentre.y + Math.sin(d * 0.06) * 2.6,
+        this.orbitCentre.z
+      );
     }
 
     this.updateCameraIntro(now);

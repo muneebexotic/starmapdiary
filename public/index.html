@@ -4,7 +4,16 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#02030a" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="description" content="A private diary where every night you write becomes a star, and nights in a row are drawn into a constellation." />
   <title>Star Map Diary</title>
+  <link rel="icon" href="/favicon.ico" sizes="32x32" />
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Star Diary" />
   <link rel="preload" href="/vendor/fonts/newsreader-normal.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="preload" href="/vendor/fonts/karla-normal.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="/styles/main.css" />
@@ -16,13 +25,13 @@
   <div id="tooltip" aria-hidden="true"></div>
 
   <!-- Hide-interface control. The only thing besides the deck that exists at rest. -->
-  <button id="focus-toggle-btn" type="button" aria-pressed="false" aria-label="Hide the interface and just look">
+  <button id="focus-toggle-btn" type="button" aria-pressed="false" aria-label="Hide the interface and just look" hidden>
     <span class="dim-dot" aria-hidden="true"></span>
   </button>
 
   <!-- The deck: one fixed surface along the bottom edge. The scrim ignores pointer events so
        the sky stays draggable either side of the column. -->
-  <div id="deck">
+  <div id="deck" hidden>
     <div id="deck-column">
       <p id="milestone-line" hidden></p>
       <p id="message-line" role="status" aria-live="polite"></p>
@@ -42,8 +51,9 @@
       </button>
 
       <div id="entry-compose">
-        <textarea id="entry-input" maxlength="4000" rows="1" placeholder="Tonight is still open."></textarea>
-        <button id="submit-btn" type="button" aria-label="Place tonight's star">
+        <textarea id="entry-input" maxlength="4000" rows="1" placeholder="Tonight is still open."
+                  aria-label="Tonight's entry"></textarea>
+        <button id="submit-btn" type="button" aria-label="Place tonight's star" aria-disabled="true">
           <svg class="star-glyph" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
             <path d="M12 2.4l2.3 7.3 7.3 2.3-7.3 2.3-2.3 7.3-2.3-7.3L2.4 12l7.3-2.3z" />
           </svg>
@@ -52,60 +62,62 @@
     </div>
   </div>
 
-  <!-- Signed out: wordmark, one sentence, two ruled fields. -->
+  <!-- Signed out. One column that changes what it asks for: create an account, sign in, ask for
+       a reset link, or choose a new password after following one. -->
   <div id="auth-panel" hidden>
     <div id="auth-column">
       <h1 id="wordmark">Star Map Diary</h1>
+      <p id="auth-heading" hidden></p>
       <p id="auth-blurb">
         A private diary. Each night you write becomes a star, and nights in a row are drawn into
         a constellation.
       </p>
-      <div id="auth-form">
+      <form id="auth-form" novalidate>
         <div id="auth-fields">
-          <label class="auth-field">
+          <label class="auth-field" id="email-field">
             <span class="auth-label">Email</span>
-            <input id="email-input" type="email" autocomplete="email" inputmode="email"
+            <input id="email-input" name="email" type="email" autocomplete="email" inputmode="email"
                    autocapitalize="none" spellcheck="false" />
           </label>
-          <label class="auth-field">
-            <span class="auth-label">Password</span>
-            <input id="password-input" type="password" autocomplete="current-password" />
-            <span id="password-hint" class="auth-hint" hidden>At least 6 characters.</span>
-          </label>
+          <div class="auth-field" id="password-field">
+            <label class="auth-label" for="password-input" id="password-label">Password</label>
+            <span class="password-wrap">
+              <input id="password-input" name="password" type="password" autocomplete="current-password" />
+              <button id="password-toggle" type="button" aria-controls="password-input" aria-pressed="false">Show</button>
+            </span>
+            <span class="auth-field-foot">
+              <span id="password-hint" class="auth-hint" hidden>At least 6 characters.</span>
+              <button id="forgot-btn" class="auth-link" type="button" hidden>Forgot password?</button>
+            </span>
+          </div>
         </div>
-        <button id="auth-primary-btn" type="button">Begin</button>
-      </div>
+        <button id="auth-primary-btn" type="submit">Begin</button>
+      </form>
 
-      <!-- Sign-up doesn't end at the button: it ends in an inbox. This says so, on the page,
-           instead of leaving the reader to guess where their account went. -->
+      <!-- After a mail goes out — to confirm a new account or to reset a password — this says
+           so on the page instead of leaving the reader to guess what happened. -->
       <div id="auth-check" hidden>
         <p id="auth-check-title">Check your email.</p>
-        <p id="auth-check-body">
-          A confirmation link is on its way to <b id="auth-check-email"></b>. Open it and you'll
-          come back here already signed in.
-        </p>
+        <p id="auth-check-body"></p>
         <a id="auth-check-open" href="#" target="_blank" rel="noopener noreferrer" hidden></a>
-        <p id="auth-check-note">
-          Nothing after a minute or two? Look in spam or promotions, then send it again. If this
-          address already has an account, no email is sent — sign in instead.
-        </p>
+        <p id="auth-check-note"></p>
         <div id="auth-check-foot">
-          <button id="auth-resend-btn" type="button">Send it again</button>
-          <button id="auth-signin-btn" type="button">Sign in instead</button>
-          <button id="auth-back-btn" type="button">Use a different email</button>
+          <button id="auth-resend-btn" class="auth-link" type="button">Send it again</button>
+          <button id="auth-signin-btn" class="auth-link" type="button">Sign in instead</button>
+          <button id="auth-back-btn" class="auth-link" type="button">Use a different email</button>
         </div>
       </div>
 
       <div id="auth-foot">
         <p id="auth-status" role="status" aria-live="polite"></p>
-        <button id="auth-mode-btn" type="button">I already have an account</button>
+        <button id="auth-mode-btn" class="auth-link" type="button">I already have an account</button>
       </div>
     </div>
   </div>
 
   <!-- The log: one surface for everything that is not writing. -->
   <div id="log-scrim" hidden></div>
-  <div id="log" role="dialog" aria-modal="true" aria-label="The log" hidden>
+  <div id="log" role="dialog" aria-modal="true" aria-labelledby="log-title" tabindex="-1" hidden>
     <div id="log-handle" aria-hidden="true"></div>
 
     <div id="log-head">
@@ -119,7 +131,7 @@
     <div id="log-calendar"></div>
     <p id="log-caption"></p>
 
-    <div id="streak-block">
+    <div id="streak-block" hidden>
       <p id="streak-headline"></p>
       <p id="streak-sub"></p>
       <p id="streak-next"></p>
@@ -130,24 +142,29 @@
         <span class="log-row-title">Streaks</span>
         <span id="streak-switch-hint" class="log-row-hint"></span>
       </span>
-      <button id="streak-switch" type="button" role="switch" aria-checked="true" aria-label="Streaks">
+      <button id="streak-switch" class="switch" type="button" role="switch" aria-checked="true" aria-label="Streaks">
         <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
       </button>
     </div>
 
-    <div class="log-row">
+    <div class="log-row" id="reminder-row">
       <span class="log-row-text">
         <span class="log-row-title">Nightly reminder</span>
         <span id="reminder-hint" class="log-row-hint"></span>
       </span>
-      <button id="reminder-switch" type="button" role="switch" aria-checked="false" aria-label="Nightly reminder">
+      <button id="reminder-switch" class="switch" type="button" role="switch" aria-checked="false" aria-label="Nightly reminder">
         <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
       </button>
     </div>
 
+    <div id="reminder-time-row" hidden>
+      <label for="reminder-time" class="log-row-hint">Remind me at</label>
+      <select id="reminder-time"></select>
+    </div>
+
     <p id="ios-install-hint" hidden>
       On iPhone and iPad, add Star Map Diary to your Home Screen first: tap Share, then Add to
-      Home Screen.
+      Home Screen. Reminders can be switched on from there.
     </p>
 
     <div class="log-row" id="log-account-row">
@@ -164,17 +181,27 @@
     <div id="reader-star" aria-hidden="true"></div>
     <div id="reader-leader" aria-hidden="true"></div>
 
-    <div id="reader-column" role="dialog" aria-modal="true" aria-labelledby="reader-meta">
+    <div id="reader-column" role="dialog" aria-modal="true" aria-labelledby="reader-when" tabindex="-1">
       <p id="reader-meta">
         <i id="reader-mood" aria-hidden="true"></i>
         <span id="reader-when"></span>
       </p>
       <p id="reader-text"></p>
       <div id="reader-foot">
-        <button id="reader-close" type="button">Close</button>
+        <span class="reader-actions">
+          <button id="reader-close" type="button">Close</button>
+          <button id="reader-delete" type="button">Delete</button>
+        </span>
         <span id="reader-steps">
           <button id="reader-prev" type="button">Earlier night</button>
           <button id="reader-next" type="button">Later night</button>
+        </span>
+      </div>
+      <div id="reader-confirm" hidden>
+        <span id="reader-confirm-text">Delete this night for good?</span>
+        <span class="reader-actions">
+          <button id="reader-confirm-keep" type="button">Keep it</button>
+          <button id="reader-confirm-delete" type="button">Delete</button>
         </span>
       </div>
     </div>

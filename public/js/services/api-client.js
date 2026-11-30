@@ -1,4 +1,5 @@
 export const SESSION_EXPIRED_MESSAGE = "That session has expired. Sign in to carry on.";
+export const NETWORK_MESSAGE = "Can't reach Star Map Diary right now. Check your connection.";
 
 export class ApiClient {
   constructor({ baseUrl, authTokenKey, refreshTokenKey, onAuthLost = null }) {
@@ -47,8 +48,9 @@ export class ApiClient {
     this.refreshToken = "";
   }
 
-  // Resolves true when the session was renewed. Never rejects — a refused refresh means the
-  // session is simply over, which every caller handles the same way.
+  // Resolves true when the session was renewed and false when Supabase refused the refresh
+  // token, which means the session is over. Rejects only when the answer never came (offline,
+  // or the server is down): that says nothing about the session, so it must not end it.
   renewSession() {
     if (this.renewalInFlight) return this.renewalInFlight;
 
@@ -66,7 +68,8 @@ export class ApiClient {
         if (!payload.session?.access_token) return false;
         this.setSession(payload.session);
         return true;
-      } catch (_error) {
+      } catch (error) {
+        if (error.network || error.status >= 500) throw error;
         return false;
       } finally {
         this.renewalInFlight = null;
@@ -76,7 +79,9 @@ export class ApiClient {
     return this.renewalInFlight;
   }
 
-  async request(method, path, { body, auth = true, retryOn401 = true } = {}) {
+  // `token` sends a specific access token instead of the stored one — used while a password
+  // reset is in progress, when the recovery session must not be saved until it has done its job.
+  async request(method, path, { body, auth = true, retryOn401 = true, token = null } = {}) {
     const headers = { "Content-Type": "application/json" };
 
     // Lets the server resolve local dates correctly on a first-ever load, before reminder
@@ -85,7 +90,10 @@ export class ApiClient {
     if (timezone) headers["X-Client-Timezone"] = timezone;
 
     let sentToken = "";
-    if (auth) {
+    if (token) {
+      sentToken = token;
+      headers.Authorization = `Bearer ${token}`;
+    } else if (auth) {
       // A reload long after expiry can leave a stale access token, or none at all. Renewing up
       // front beats spending a round trip on a request that is certain to come back 401.
       sentToken = this.token;
@@ -103,13 +111,23 @@ export class ApiClient {
       headers.Authorization = `Bearer ${sentToken}`;
     }
 
-    const response = await fetch(`${this.baseUrl}${path}`, {
-      method,
-      headers,
-      body: body ? JSON.stringify(body) : undefined
-    });
+    let response;
+    try {
+      response = await fetch(`${this.baseUrl}${path}`, {
+        method,
+        headers,
+        body: body ? JSON.stringify(body) : undefined
+      });
+    } catch (_error) {
+      // Offline, DNS, a dropped connection. Not the same thing as a refused session, and must
+      // never be treated as one: signing someone out because their train went into a tunnel
+      // throws away a perfectly good login.
+      const failure = new Error(NETWORK_MESSAGE);
+      failure.network = true;
+      throw failure;
+    }
 
-    if (response.status === 401 && auth) {
+    if (response.status === 401 && auth && !token) {
       // A parallel request may have already renewed while this one was in flight; in that case
       // the token we sent is simply stale and a plain retry is enough.
       const alreadyRenewed = Boolean(this.token) && this.token !== sentToken;
@@ -146,5 +164,9 @@ export class ApiClient {
 
   put(path, body, options = {}) {
     return this.request("PUT", path, { ...options, body });
+  }
+
+  delete(path, options) {
+    return this.request("DELETE", path, options);
   }
 }
