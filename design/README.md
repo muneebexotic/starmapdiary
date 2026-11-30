@@ -26,8 +26,8 @@ its own way, so nobody "fixes" them back:
 - **Touch.** A tap shows the glimpse card with "Tap to read"; tapping the card, or the same star
   again, opens the reader. A long press still opens straight away. The bundle's first-run line
   promised "Tap a star to read that night" while a tap only glimpsed, which left people stuck.
-- **Reader.** Has a Delete button with an inline "Delete this night for good?" step. The footer
-  is pinned to the bottom of the column so a long entry never hides Close.
+- **Reader.** The footer is pinned to the bottom of the column so a long entry never hides
+  Close.
 - **Signed out.** Adds "Forgot password?", a reset-link screen and a "Choose a new password"
   screen, plus a Show toggle on the password field. On desktop the column is centred over the
   sky rather than anchored to the bottom.

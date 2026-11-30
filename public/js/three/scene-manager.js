@@ -425,37 +425,6 @@ export class SceneManager {
     this.updateContentFraming();
   }
 
-  removeEntry(entryId) {
-    const index = this.diaryStars.findIndex((star) => star.userData.entry.id === entryId);
-    if (index < 0) return false;
-
-    const [star] = this.diaryStars.splice(index, 1);
-    this.scene.remove(star);
-    star.material?.dispose?.();
-
-    const entryIndex = this.diaryEntries.findIndex((entry) => entry.id === entryId);
-    if (entryIndex >= 0) this.diaryEntries.splice(entryIndex, 1);
-    if (this.hoveredEntry?.id === entryId || this.previewEntry?.id === entryId) this.clearHover();
-
-    // The earliest entry anchors the spiral. Losing it moves the anchor, and with it every star.
-    const earliest = this.diaryEntries.reduce(
-      (min, entry) => Math.min(min, Date.parse(entry.createdAt)),
-      Number.POSITIVE_INFINITY
-    );
-    const nextEpoch = Number.isFinite(earliest) ? earliest : null;
-
-    if (nextEpoch !== this.layoutEpochMs) {
-      this.layoutEpochMs = nextEpoch;
-      this.relayoutAll();
-    } else {
-      this.rebuildConstellationLinks();
-      this.rebuildStreakTrail();
-    }
-
-    this.updateContentFraming();
-    return true;
-  }
-
   disposeConstellationLinks() {
     while (this.constellationGroup.children.length > 0) {
       const line = this.constellationGroup.children[0];

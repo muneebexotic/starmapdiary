@@ -140,13 +140,12 @@ for someone who hasn't saved reminder settings yet.
 | `GET /auth/me` | Who the token belongs to |
 | `GET /entries` | Every entry, oldest first |
 | `POST /entries` | Saves one; the response includes the updated streak |
-| `DELETE /entries/:id` | Deletes one; also returns the updated streak |
 | `GET /streak` | Current streak, history for the calendar, next milestone |
 | `PUT /streak/settings` | `{ "visible": false }` hides streaks (they keep counting) |
-| `GET /reminders/status` | Whether reminders are on, and the times they go out |
-| `PUT /reminders/settings` | `timezone` and/or `enabled` |
-| `GET /reminders/push/public-key` | VAPID public key for subscribing |
-| `POST /reminders/push/subscribe`, `/unsubscribe` | Registers or removes this browser |
+| `GET /reminders/status` | Whether reminders are on, the times they go out, and the VAPID public key |
+| `PUT /reminders/settings` | Any of `timezone`, `enabled`, `subscription` (register this browser) or `endpoint` (forget it); answers with the new status. The reminder switch is this one request |
+| `GET /reminders/push/public-key` | VAPID public key on its own |
+| `POST /reminders/push/subscribe`, `/unsubscribe` | Older way to register or remove a browser, still answered |
 | `POST /cron/reminders-dispatch` | The reminder job (needs `CRON_SECRET`) |
 | `GET /health` | `{ "ok": true }` |
 
@@ -175,6 +174,8 @@ public/              everything the browser loads
   js/features/       streaks and reminders
   js/three/          the sky: scene, layout, post-processing
   styles/main.css    the only stylesheet
+  icons/             app icon, maskable icon, favicon and notification badge; the .svg files
+                     are the sources, the .png files are renders of them
   sw.js              service worker, only for push notifications
 src/                 the API
   routes/            one file per area

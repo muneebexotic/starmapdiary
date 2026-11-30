@@ -76,14 +76,9 @@ const elements = {
   readerMood: byId("reader-mood"),
   readerWhen: byId("reader-when"),
   readerText: byId("reader-text"),
-  readerFoot: byId("reader-foot"),
   readerClose: byId("reader-close"),
-  readerDelete: byId("reader-delete"),
   readerPrev: byId("reader-prev"),
-  readerNext: byId("reader-next"),
-  readerConfirm: byId("reader-confirm"),
-  readerConfirmKeep: byId("reader-confirm-keep"),
-  readerConfirmDelete: byId("reader-confirm-delete")
+  readerNext: byId("reader-next")
 };
 
 const api = new ApiClient({
@@ -145,8 +140,6 @@ const state = {
   // session once a new password has been saved.
   recovery: null,
   submitting: false,
-  confirmingDelete: false,
-  deleting: false,
   signingOut: false,
   today: localDateKey()
 };
@@ -225,9 +218,6 @@ function wireEvents() {
   elements.readerClose.addEventListener("click", closeReader);
   elements.readerPrev.addEventListener("click", () => stepReader(-1));
   elements.readerNext.addEventListener("click", () => stepReader(1));
-  elements.readerDelete.addEventListener("click", askToDelete);
-  elements.readerConfirmKeep.addEventListener("click", cancelDelete);
-  elements.readerConfirmDelete.addEventListener("click", confirmDelete);
   // Tapping the sky closes the reader.
   elements.reader.addEventListener("click", (event) => {
     if (event.target === elements.reader) closeReader();
@@ -235,13 +225,12 @@ function wireEvents() {
 
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
-      if (state.confirmingDelete) return cancelDelete();
       if (state.reading) return closeReader();
       if (state.logOpen) return closeLog();
       if (state.dimmed) return applyDim(false);
       return undefined;
     }
-    if (state.reading && !state.confirmingDelete && !isTyping(event.target)) {
+    if (state.reading && !isTyping(event.target)) {
       if (event.key === "ArrowLeft") stepReader(-1);
       if (event.key === "ArrowRight") stepReader(1);
     }
@@ -879,7 +868,6 @@ function openReader(entry) {
   state.reading = entry;
   endFirstRun();
   closeLog();
-  setConfirmingDelete(false);
   scene.clearHover();
   // The sky holds still while a night is being read.
   scene.setDrift(false);
@@ -973,7 +961,7 @@ function positionReader(entry) {
 }
 
 function stepReader(direction) {
-  if (!state.reading || state.confirmingDelete) return;
+  if (!state.reading) return;
   const nights = scene.getEntriesChronological();
   const index = nights.findIndex((candidate) => candidate.id === state.reading.id);
   const next = nights[index + direction];
@@ -983,62 +971,10 @@ function stepReader(direction) {
 function closeReader() {
   if (!state.reading) return;
   state.reading = null;
-  setConfirmingDelete(false);
   elements.reader.hidden = true;
   elements.readerStar.classList.remove("visible");
   scene.setDrift(true);
   syncOverlayState();
-}
-
-function askToDelete() {
-  if (!state.reading) return;
-  setConfirmingDelete(true);
-  elements.readerConfirmKeep.focus();
-}
-
-function cancelDelete() {
-  setConfirmingDelete(false);
-  elements.readerDelete.focus();
-}
-
-function setConfirmingDelete(confirming) {
-  state.confirmingDelete = confirming;
-  elements.readerFoot.hidden = confirming;
-  elements.readerConfirm.hidden = !confirming;
-}
-
-async function confirmDelete() {
-  const entry = state.reading;
-  if (!entry || state.deleting) return;
-
-  state.deleting = true;
-  elements.readerConfirmDelete.setAttribute("aria-disabled", "true");
-  elements.readerConfirmDelete.textContent = "Deleting…";
-
-  try {
-    const response = await api.delete(`/entries/${encodeURIComponent(entry.id)}`);
-    forgetEntry(entry.id);
-    await Promise.all([reminders.refreshStatus(), streaks.refresh({ status: response.streak })]);
-    setMessage("That night is gone.");
-  } catch (error) {
-    // Already gone on the server (deleted on another device): the sky should agree.
-    if (error.status === 404) {
-      forgetEntry(entry.id);
-      await streaks.refresh();
-    } else {
-      setMessage(error.message, { alert: true });
-      cancelDelete();
-    }
-  } finally {
-    state.deleting = false;
-    elements.readerConfirmDelete.setAttribute("aria-disabled", "false");
-    elements.readerConfirmDelete.textContent = "Delete";
-  }
-}
-
-function forgetEntry(entryId) {
-  closeReader();
-  scene.removeEntry(entryId);
 }
 
 // ── The log ──────────────────────────────────────────────────

@@ -1,5 +1,5 @@
 const express = require("express");
-const { requireAuth } = require("../middleware/auth");
+const { requireAuth, sendDataError } = require("../middleware/auth");
 const { env } = require("../config/env");
 const { getReminderSettingsRow } = require("../services/reminders/status");
 const { getStreakForUser } = require("../services/streaks/service");
@@ -41,7 +41,7 @@ router.get("/", async (req, res) => {
 
     return res.json(streak);
   } catch (error) {
-    return res.status(400).json({ error: error.message || "Failed to load streak." });
+    return sendDataError(req, res, error, "Failed to load streak.");
   }
 });
 
@@ -59,7 +59,7 @@ router.put("/settings", async (req, res) => {
 
     return res.json({ settings: { visible: settings.visible } });
   } catch (error) {
-    return res.status(400).json({ error: error.message || "Failed to save streak settings." });
+    return sendDataError(req, res, error, "Failed to save streak settings.");
   }
 });
 

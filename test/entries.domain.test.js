@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { validateCreateEntryPayload, isEntryId, MAX_CLOCK_SKEW_MS } = require("../src/domain/entries");
+const { validateCreateEntryPayload, MAX_CLOCK_SKEW_MS } = require("../src/domain/entries");
 
 const NOW = Date.parse("2026-08-10T12:00:00.000Z");
 const NOW_ISO = new Date(NOW).toISOString();
@@ -73,10 +73,4 @@ test("rejects empty, oversized and malformed entries", () => {
   for (const body of cases) {
     assert.equal(validateCreateEntryPayload(body, { now: NOW }).valid, false);
   }
-});
-
-test("entry ids must be uuids before they reach the database", () => {
-  assert.equal(isEntryId("0b7c4f53-8d9e-4a51-9b1d-3c2f6a7e8d90"), true);
-  assert.equal(isEntryId("1; drop table"), false);
-  assert.equal(isEntryId(""), false);
 });

@@ -71,6 +71,8 @@ export class StreakManager {
     this.onSelectNight = onSelectNight;
     this.onStatusChange = onStatusChange;
     this.saving = false;
+    // What the server last confirmed for "show streaks", so a failed save can put the switch back.
+    this.savedVisible = null;
 
     this.status = null;
     this.filterDay = null;
@@ -94,6 +96,7 @@ export class StreakManager {
 
   stop() {
     this.status = null;
+    this.savedVisible = null;
     this.filterDay = null;
     this.lastAnnouncedCount = null;
     this.detachEvents();
@@ -148,7 +151,11 @@ export class StreakManager {
     if (!this.api.token && !this.api.refreshToken) return;
 
     try {
-      this.status = status || (await this.api.get("/streak"));
+      const next = status || (await this.api.get("/streak"));
+      // A save in flight owns the switch; a status fetched before it landed must not undo the tap.
+      if (this.saving && this.status) next.visible = this.status.visible;
+      else this.savedVisible = next.visible;
+      this.status = next;
       this.render({ announce });
       this.trail.setData(this.status);
       this.onStatusChange?.(this.status);
@@ -300,26 +307,37 @@ export class StreakManager {
     this.elements.milestoneLine.textContent = "";
   }
 
-  async handleSwitchClick() {
-    if (!this.status || this.saving) return;
-    const visible = !this.status.visible;
+  // The switch moves the moment it's tapped and the save happens behind it. Taps during a save
+  // aren't dropped: the loop keeps saving until the server matches the switch.
+  handleSwitchClick() {
+    if (!this.status) return;
+    this.applyVisibility(!this.status.visible);
+    this.saveVisibility();
+  }
 
-    this.saving = true;
-    this.elements.streakSwitch.setAttribute("aria-busy", "true");
-    try {
-      await this.api.put("/streak/settings", { visible });
-    } catch (error) {
-      this.setMessage(error.message || "Could not update streak settings.", { alert: true });
-      return;
-    } finally {
-      this.saving = false;
-      this.elements.streakSwitch.setAttribute("aria-busy", "false");
-    }
-
+  applyVisibility(visible) {
     // The streak kept counting while hidden, so switching back on shows the real number.
     this.status.visible = visible;
     this.render();
     this.trail.setData(this.status);
     if (!visible) this.hideMilestone();
+  }
+
+  async saveVisibility() {
+    if (this.saving) return;
+    this.saving = true;
+
+    try {
+      while (this.status && this.status.visible !== this.savedVisible) {
+        const visible = this.status.visible;
+        const response = await this.api.put("/streak/settings", { visible });
+        this.savedVisible = response?.settings?.visible ?? visible;
+      }
+    } catch (error) {
+      if (this.status && this.savedVisible !== null) this.applyVisibility(this.savedVisible);
+      this.setMessage(error.message || "Could not update streak settings.", { alert: true });
+    } finally {
+      this.saving = false;
+    }
   }
 }

@@ -1,5 +1,4 @@
 const VALID_SENTIMENTS = new Set(["positive", "neutral", "negative", "reflective"]);
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Entry timestamps drive the streak, so a client-supplied createdAt can't be trusted blindly:
 // back-dating would fabricate a streak. Within this window the client's time is kept (it is the
@@ -64,13 +63,8 @@ function validateCreateEntryPayload(body, { now = Date.now() } = {}) {
   };
 }
 
-function isEntryId(value) {
-  return UUID_PATTERN.test(String(value || ""));
-}
-
 module.exports = {
   MAX_CLOCK_SKEW_MS,
   normalizeEntry,
-  validateCreateEntryPayload,
-  isEntryId
+  validateCreateEntryPayload
 };

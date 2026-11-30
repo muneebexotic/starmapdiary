@@ -732,10 +732,6 @@ body.reading #focus-toggle-btn {
   opacity: 0.45;
 }
 
-.switch[aria-busy="true"] .switch-knob {
-  opacity: 0.6;
-}
-
 #streak-switch,
 #reminder-switch {
   position: relative;
@@ -1194,8 +1190,7 @@ body.reading #focus-toggle-btn {
   outline: none;
 }
 
-#reader-foot,
-#reader-confirm {
+#reader-foot {
   padding-bottom: calc(14px + var(--sab));
 }
 
@@ -1229,8 +1224,7 @@ body.reading #focus-toggle-btn {
 }
 
 /* Pinned to the bottom of the column, so a long entry never hides the way out. */
-#reader-foot,
-#reader-confirm {
+#reader-foot {
   position: sticky;
   bottom: 0;
   margin-top: 10px;
@@ -1245,15 +1239,13 @@ body.reading #focus-toggle-btn {
   gap: 16px;
 }
 
-#reader-steps,
-.reader-actions {
+#reader-steps {
   display: inline-flex;
   align-items: center;
   gap: 18px;
 }
 
-#reader-foot button,
-#reader-confirm button {
+#reader-foot button {
   min-height: 44px;
   padding: 0;
   border: 0;
@@ -1263,19 +1255,9 @@ body.reading #focus-toggle-btn {
   white-space: nowrap;
 }
 
-#reader-close,
-#reader-delete,
-#reader-confirm button {
+#reader-close {
   text-transform: uppercase;
   letter-spacing: 0.06em;
-}
-
-#reader-delete {
-  color: rgba(244, 238, 229, 0.42);
-}
-
-#reader-delete:hover {
-  color: var(--ink-2);
 }
 
 #reader-prev:disabled,
@@ -1284,32 +1266,8 @@ body.reading #focus-toggle-btn {
   cursor: default;
 }
 
-#reader-confirm {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 4px 18px;
-  animation: smd-fade 0.25s var(--ease);
-}
-
-#reader-confirm-text {
-  font-size: 13px;
-  color: var(--ink);
-}
-
-#reader-confirm #reader-confirm-delete {
-  color: #ff9a8a;
-}
-
-#reader-confirm #reader-confirm-delete[aria-disabled="true"] {
-  opacity: 0.6;
-  pointer-events: none;
-}
-
 @media (max-width: 380px) {
-  #reader-steps,
-  .reader-actions {
+  #reader-steps {
     gap: 14px;
   }
 }

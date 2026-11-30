@@ -15,10 +15,52 @@ function getBearerToken(req) {
   return auth.slice("Bearer ".length).trim();
 }
 
+// Every API call used to ask Supabase Auth who a token belongs to, which put a network round trip
+// in front of everything, including flipping a switch. A verified token is remembered for a
+// minute (never past its own expiry). That opens no new hole: the database accepts the same
+// token on its signature alone until it expires anyway, and signing out drops it from here.
+const VERIFIED_TTL_MS = 60 * 1000;
+// A token this close to expiry is refused outright, so the browser renews before it starts a
+// request rather than having the database turn it away halfway through.
+const EXPIRY_MARGIN_MS = 15 * 1000;
+const MAX_VERIFIED = 1000;
+const verified = new Map();
+
+function tokenExpiryMs(token) {
+  try {
+    const payload = JSON.parse(Buffer.from(String(token).split(".")[1], "base64url").toString("utf8"));
+    return Number.isFinite(payload.exp) ? payload.exp * 1000 : null;
+  } catch (_error) {
+    return null;
+  }
+}
+
+function forgetToken(token) {
+  if (token) verified.delete(token);
+}
+
 async function getUserFromToken(token) {
   if (!token) return null;
+
+  const now = Date.now();
+  const expiry = tokenExpiryMs(token);
+  if (expiry !== null && expiry - now < EXPIRY_MARGIN_MS) {
+    verified.delete(token);
+    return null;
+  }
+
+  const hit = verified.get(token);
+  if (hit && hit.until > now) return hit.user;
+  if (hit) verified.delete(token);
+
   const { data, error } = await baseClient.auth.getUser(token);
   if (error || !data.user) return null;
+
+  if (verified.size >= MAX_VERIFIED) verified.delete(verified.keys().next().value);
+  verified.set(token, {
+    user: data.user,
+    until: Math.min(now + VERIFIED_TTL_MS, expiry === null ? Infinity : expiry - EXPIRY_MARGIN_MS)
+  });
   return data.user;
 }
 
@@ -63,6 +105,7 @@ async function updatePasswordWithToken(token, password) {
 // stay signed in.
 async function revokeSession(token) {
   if (!token) return;
+  forgetToken(token);
   try {
     await baseClient.auth.admin.signOut(token, "local");
   } catch (_error) {
@@ -74,6 +117,7 @@ module.exports = {
   baseClient,
   getBearerToken,
   getUserFromToken,
+  forgetToken,
   createUserScopedClient,
   updatePasswordWithToken,
   revokeSession
