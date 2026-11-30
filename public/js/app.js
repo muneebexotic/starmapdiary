@@ -30,8 +30,6 @@ const elements = {
   focusToggleBtn: byId("focus-toggle-btn"),
   reminderSwitch: byId("reminder-switch"),
   reminderHint: byId("reminder-hint"),
-  reminderTimeRow: byId("reminder-time-row"),
-  reminderTime: byId("reminder-time"),
   iosInstallHint: byId("ios-install-hint"),
   authPanel: byId("auth-panel"),
   authHeading: byId("auth-heading"),

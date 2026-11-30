@@ -41,7 +41,8 @@ database with the service-role key, because the API won't accept back-dated entr
 ## Setting up Supabase
 
 1. Run `supabase/schema.sql` in the SQL editor. It's written to be re-run, so do it again after
-   pulling changes to it. The latest version moves old reminder schedules onto the 9 PM default.
+   pulling changes to it. The latest version updates stored reminder schedules to the current
+   three-a-day one.
 2. Under **Authentication → URL Configuration**, set the Site URL to the app's address, and add
    the same address to **Redirect URLs**. Confirmation and password-reset links land on
    `PUBLIC_SITE_URL`, and Supabase silently ignores a redirect that isn't on that list. That's
@@ -76,8 +77,16 @@ token expires.
 
 ## Reminders
 
-Reminders are web push notifications, switched on from the log. You get one nudge a night, at
-9 PM by default (changeable in the log), and only if you haven't written that day.
+Reminders are web push notifications, switched on from the log. Someone who hasn't written
+gets three a day, at 1 PM, 7 PM and 10 PM in their own timezone. Writing anything stops the
+rest for that day, and clears any reminder still sitting in the notification tray. Each one
+replaces the last in the tray rather than stacking up, but still buzzes, and the wording
+changes through the day ("Nothing written today yet...", "Today's star is still waiting...",
+"Last call for today's star...").
+
+The times are the same for everyone. To change them, set `REMINDER_TIMES` to a comma-separated
+list of 24-hour times, for example `REMINDER_TIMES=12:00,18:00,21:30`, and redeploy. Keep the
+slots at least two hours apart, because each one is only sent within 90 minutes of its time.
 
 You need a VAPID key pair once:
 
@@ -97,10 +106,10 @@ only runs daily, so it's triggered from [cron-job.org](https://cron-job.org) ins
 - Every 15 minutes
 
 A healthy run answers `{ "ok": true, "counters": { ... } }`. Each run sends the most recent
-reminder time that has passed, provided it passed within the last 90 minutes. Missed slots are
-skipped, not replayed, and each person gets at most one notification per slot however often the
-job runs. Pushes expire after two hours, so a phone that was off all evening doesn't get a
-"tonight" nudge the next morning.
+reminder time that has passed, provided it passed within the last 90 minutes. If the scheduler
+was down for a slot, that slot is skipped rather than sent late, and each person gets at most
+one notification per slot however often the job runs. Pushes expire after two hours, so a phone
+that was off all evening doesn't get the afternoon nudge at night.
 
 On iPhone and iPad, web push only works once the site is added to the Home Screen. The app
 says so when someone tries to turn reminders on in Safari.
@@ -134,8 +143,8 @@ for someone who hasn't saved reminder settings yet.
 | `DELETE /entries/:id` | Deletes one; also returns the updated streak |
 | `GET /streak` | Current streak, history for the calendar, next milestone |
 | `PUT /streak/settings` | `{ "visible": false }` hides streaks (they keep counting) |
-| `GET /reminders/status` | Whether reminders are on, and at what time |
-| `PUT /reminders/settings` | Any of `timezone`, `enabled`, `reminderTimes` |
+| `GET /reminders/status` | Whether reminders are on, and the times they go out |
+| `PUT /reminders/settings` | `timezone` and/or `enabled` |
 | `GET /reminders/push/public-key` | VAPID public key for subscribing |
 | `POST /reminders/push/subscribe`, `/unsubscribe` | Registers or removes this browser |
 | `POST /cron/reminders-dispatch` | The reminder job (needs `CRON_SECRET`) |

@@ -693,43 +693,6 @@ body.reading #focus-toggle-btn {
   color: var(--ink-4);
 }
 
-/* The time picker sits under the reminder switch while reminders are on. */
-#reminder-time-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  margin: -6px 0 14px;
-}
-
-#reminder-time {
-  appearance: none;
-  -webkit-appearance: none;
-  min-height: 40px;
-  padding: 0 34px 0 14px;
-  border: 1px solid rgba(244, 238, 229, 0.16);
-  border-radius: var(--radius-pill);
-  background:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M6 9l6 6 6-6' fill='none' stroke='rgba(244,238,229,0.6)' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
-      no-repeat right 12px center / 13px,
-    rgba(244, 238, 229, 0.04);
-  color: var(--ink);
-  font: inherit;
-  /* 16px stops iOS zooming the page when the picker opens. */
-  font-size: 16px;
-  cursor: pointer;
-}
-
-#reminder-time:focus-visible {
-  outline: 2px solid rgba(245, 201, 106, 0.9);
-  outline-offset: 2px;
-}
-
-#reminder-time option {
-  background: #0b0f1c;
-  color: var(--ink);
-}
-
 /* Sits under the reminder row, full width, when iOS needs installing first. */
 #ios-install-hint {
   margin: 0 0 18px;

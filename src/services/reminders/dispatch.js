@@ -84,10 +84,24 @@ async function removeStaleSubscriptions(adminClient, endpoints) {
   }
 }
 
-function makePushPayload() {
+// Three of the same sentence a day reads as nagging, so the wording moves with the day. Kept
+// invitational, as everywhere else: nothing about losing or missing anything.
+const REMINDER_COPY = {
+  first: "Nothing written today yet. A line or two is enough.",
+  middle: "Today's star is still waiting for you.",
+  last: "Last call for today's star. There's still time."
+};
+
+function makePushPayload(slot = null, schedule = []) {
+  const index = schedule.indexOf(slot);
+  let body = REMINDER_COPY.first;
+  if (index > 0) body = index === schedule.length - 1 ? REMINDER_COPY.last : REMINDER_COPY.middle;
+
   return {
     title: "Star Map Diary",
-    body: "Tonight is still open. A line or two is enough.",
+    body,
+    // One tag for the whole day: each reminder replaces the previous one in the tray instead of
+    // stacking three, and the service worker re-alerts for it.
     tag: "nightly-reminder",
     data: { url: "/" }
   };
@@ -130,7 +144,7 @@ async function processUser({ adminClient, row, subscriptions, now, send }) {
     return "duplicate";
   }
 
-  const result = await send({ subscriptions, payload: makePushPayload() });
+  const result = await send({ subscriptions, payload: makePushPayload(slot, reminderTimes) });
   await removeStaleSubscriptions(adminClient, result.staleEndpoints);
 
   if (result.sentCount > 0) {
@@ -205,5 +219,6 @@ async function dispatchDueReminders({
 
 module.exports = {
   dispatchDueReminders,
-  makePushPayload
+  makePushPayload,
+  REMINDER_COPY
 };

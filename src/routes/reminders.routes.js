@@ -7,7 +7,8 @@ const {
   coerceSettingsRow,
   getReminderSettingsRow
 } = require("../services/reminders/status");
-const { normalizeReminderTimes, validateTimezone } = require("../services/reminders/time");
+const { getReminderSchedule } = require("../services/reminders/schedule");
+const { validateTimezone } = require("../services/reminders/time");
 
 const router = express.Router();
 
@@ -62,17 +63,11 @@ router.put("/settings", async (req, res) => {
 
     const timezone = req.body?.timezone ?? existingSettings.timezone;
     const enabled = typeof req.body?.enabled === "boolean" ? req.body.enabled : existingSettings.enabled;
-    const reminderTimesInput = req.body?.reminderTimes ?? existingSettings.reminderTimes;
+    // The times aren't chosen per person; the row just records the schedule in force.
+    const reminderTimes = getReminderSchedule();
 
     if (!validateTimezone(timezone)) {
       return res.status(400).json({ error: "Invalid timezone." });
-    }
-
-    let reminderTimes;
-    try {
-      reminderTimes = normalizeReminderTimes(reminderTimesInput);
-    } catch (validationError) {
-      return res.status(400).json({ error: validationError.message });
     }
 
     const { data, error } = await req.auth.scopedClient

@@ -94,26 +94,27 @@ create policy "streak_settings_update_own"
   with check (auth.uid() = user_id);
 
 -- One row per person. The app writes the timezone on every visit; `enabled` only turns true
--- when someone switches reminders on in the log.
+-- when someone switches reminders on in the log. reminder_times records the schedule in force
+-- (1 PM, 7 PM and 10 PM local unless REMINDER_TIMES says otherwise). It isn't a per-person
+-- choice: the server always sends on its configured schedule.
 create table if not exists public.reminder_settings (
   user_id uuid primary key references auth.users(id) on delete cascade,
   timezone text not null,
   enabled boolean not null default false,
-  reminder_times time[] not null default '{21:00}'::time[],
+  reminder_times time[] not null default '{13:00,19:00,22:00}'::time[],
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
 
 -- For databases created from an older copy of this file. Safe to run again.
 alter table public.reminder_settings alter column enabled set default false;
-alter table public.reminder_settings alter column reminder_times set default '{21:00}'::time[];
+alter table public.reminder_settings alter column reminder_times set default '{13:00,19:00,22:00}'::time[];
 
--- Older app versions wrote one of these schedules into every row on first load, including a
--- 1 AM slot nobody asked for. Nobody chose them, so they become the one-evening default. The
--- server reads them that way regardless; this just makes the data say so.
+-- Older rows hold whatever schedule an earlier version wrote, including a 1 AM slot. The server
+-- ignores them either way; this just makes the data match what actually gets sent.
 update public.reminder_settings
-  set reminder_times = '{21:00}'::time[], updated_at = now()
-  where reminder_times in ('{01:00,13:00,19:00,23:00}'::time[], '{09:00,14:00,20:00}'::time[]);
+  set reminder_times = '{13:00,19:00,22:00}'::time[], updated_at = now()
+  where reminder_times <> '{13:00,19:00,22:00}'::time[];
 
 create table if not exists public.push_subscriptions (
   id uuid primary key default gen_random_uuid(),

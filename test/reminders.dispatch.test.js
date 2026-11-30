@@ -6,7 +6,7 @@ const { DateTime } = require("luxon");
 process.env.SUPABASE_URL = process.env.SUPABASE_URL || "http://localhost";
 process.env.SUPABASE_ANON_KEY = process.env.SUPABASE_ANON_KEY || "anon";
 
-const { dispatchDueReminders } = require("../src/services/reminders/dispatch");
+const { dispatchDueReminders, REMINDER_COPY } = require("../src/services/reminders/dispatch");
 
 // Just enough of supabase-js's query builder for dispatch.js, over in-memory tables.
 function fakeClient(tables) {
@@ -76,36 +76,35 @@ function fakeClient(tables) {
   };
 }
 
-const NOW = DateTime.fromISO("2026-11-30T21:10:00Z");
+const DAY = "2026-11-30";
+const at = (time) => DateTime.fromISO(`${DAY}T${time}:00Z`);
 
 function world() {
-  const settings = (user_id, reminder_times = ["21:00:00"]) => ({ user_id, timezone: "UTC", enabled: true, reminder_times });
+  const settings = (user_id, extra = {}) => ({ user_id, timezone: "UTC", enabled: true, reminder_times: ["21:00:00"], ...extra });
   const sub = (user_id, endpoint) => ({ id: endpoint, user_id, endpoint, p256dh: "k", auth: "a", enabled: true });
   return {
     reminder_settings: [
       settings("waiting"),
-      settings("wrote"),
+      settings("wrote-early"),
       settings("no-device"),
-      settings("legacy", ["01:00:00", "13:00:00", "19:00:00", "23:00:00"]),
       settings("dead-device"),
-      { ...settings("switched-off"), enabled: false }
+      settings("switched-off", { enabled: false })
     ],
     push_subscriptions: [
       sub("waiting", "https://push/waiting"),
-      sub("wrote", "https://push/wrote"),
-      sub("legacy", "https://push/legacy"),
+      sub("wrote-early", "https://push/wrote-early"),
       sub("dead-device", "https://push/dead"),
       sub("switched-off", "https://push/off")
     ],
-    diary_entries: [{ id: "e1", user_id: "wrote", created_at: "2026-11-30T20:00:00.000Z" }],
+    diary_entries: [{ id: "e1", user_id: "wrote-early", created_at: `${DAY}T10:00:00.000Z` }],
     reminder_dispatch_log: []
   };
 }
 
 function recordingSender(sent) {
-  return async ({ subscriptions }) => {
+  return async ({ subscriptions, payload }) => {
     const stale = subscriptions.filter((s) => s.endpoint.includes("dead")).map((s) => s.endpoint);
-    sent.push(...subscriptions.map((s) => s.endpoint));
+    for (const s of subscriptions) sent.push({ endpoint: s.endpoint, body: payload.body, tag: payload.tag });
     return {
       sentCount: subscriptions.length - stale.length,
       failedCount: stale.length,
@@ -115,47 +114,82 @@ function recordingSender(sent) {
   };
 }
 
-test("one run sends to exactly the people who are due and haven't written", async () => {
+// Every 15 minutes from midnight to midnight, the way cron-job.org calls it.
+async function runWholeDay(tables, send, { beforeRun = () => {} } = {}) {
+  const client = fakeClient(tables);
+  for (let minutes = 0; minutes < 24 * 60; minutes += 15) {
+    const now = DateTime.fromISO(`${DAY}T00:00:00Z`).plus({ minutes });
+    beforeRun(now, tables);
+    await dispatchDueReminders({ now, adminClient: client, send });
+  }
+}
+
+test("someone who doesn't write gets exactly three reminders over the day", async () => {
   const tables = world();
   const sent = [];
-  const counters = await dispatchDueReminders({ now: NOW, adminClient: fakeClient(tables), send: recordingSender(sent) });
+  await runWholeDay(tables, recordingSender(sent));
 
-  // "legacy" had the old four-slot default, which now reads as 21:00, so it is due too.
-  assert.deepEqual(sent.sort(), ["https://push/dead", "https://push/legacy", "https://push/waiting"]);
-  assert.equal(counters.sent, 2);
-  assert.equal(counters.skipped, 2); // wrote today, dead device
-  assert.equal(counters.failed, 0);
-  assert.equal(counters.scannedUsers, 5);
-  assert.equal(counters.reachableUsers, 4);
+  const theirs = sent.filter((s) => s.endpoint === "https://push/waiting");
+  assert.equal(theirs.length, 3);
+  assert.deepEqual(
+    theirs.map((s) => s.body),
+    [REMINDER_COPY.first, REMINDER_COPY.middle, REMINDER_COPY.last]
+  );
+  assert.ok(theirs.every((s) => s.tag === "nightly-reminder"));
 
-  const log = Object.fromEntries(tables.reminder_dispatch_log.map((r) => [r.user_id, r.status]));
-  assert.deepEqual(log, {
-    waiting: "sent",
-    wrote: "skipped_done",
-    legacy: "sent",
-    "dead-device": "skipped_no_permission"
-  });
-  assert.ok(!tables.push_subscriptions.some((s) => s.user_id === "dead-device"), "dead subscription removed");
+  const slots = tables.reminder_dispatch_log
+    .filter((r) => r.user_id === "waiting")
+    .map((r) => `${r.slot_time}:${r.status}`)
+    .sort();
+  assert.deepEqual(slots, ["13:00:00:sent", "19:00:00:sent", "22:00:00:sent"]);
 });
 
-test("a second run in the same window sends nothing again", async () => {
+test("writing stops the rest of the day's reminders", async () => {
+  const tables = world();
+  const sent = [];
+  await runWholeDay(tables, recordingSender(sent), {
+    beforeRun: (now, t) => {
+      if (now.toUTC().toFormat("HH:mm") === "14:30") {
+        t.diary_entries.push({ id: "e2", user_id: "waiting", created_at: `${DAY}T14:30:00.000Z` });
+      }
+    }
+  });
+
+  // 13:00 went out before the entry at 14:30; 19:00 and 22:00 don't.
+  assert.equal(sent.filter((s) => s.endpoint === "https://push/waiting").length, 1);
+  assert.equal(sent.filter((s) => s.endpoint === "https://push/wrote-early").length, 0);
+});
+
+test("nobody without a device, or with reminders off, is touched", async () => {
+  const tables = world();
+  const sent = [];
+  await runWholeDay(tables, recordingSender(sent));
+
+  assert.ok(!sent.some((s) => s.endpoint === "https://push/off"));
+  assert.ok(!tables.reminder_dispatch_log.some((r) => ["no-device", "switched-off"].includes(r.user_id)));
+});
+
+test("a dead subscription is removed after its first failure", async () => {
+  const tables = world();
+  const sent = [];
+  await runWholeDay(tables, recordingSender(sent));
+
+  assert.equal(sent.filter((s) => s.endpoint === "https://push/dead").length, 1);
+  assert.ok(!tables.push_subscriptions.some((s) => s.user_id === "dead-device"));
+});
+
+test("a scheduler that was down for a slot doesn't send it late", async () => {
   const tables = world();
   const sent = [];
   const client = fakeClient(tables);
-  await dispatchDueReminders({ now: NOW, adminClient: client, send: recordingSender(sent) });
-  const second = await dispatchDueReminders({ now: NOW.plus({ minutes: 15 }), adminClient: client, send: recordingSender(sent) });
-
-  assert.equal(second.sent, 0);
-  assert.equal(sent.filter((e) => e === "https://push/waiting").length, 1);
-});
-
-test("a legacy four-slot schedule doesn't send a burst", async () => {
-  const tables = world();
-  const sent = [];
-  // 23:05 used to fire 01:00, 13:00, 19:00 and 23:00 together. Legacy rows now read as 21:00,
-  // which by 23:05 is outside the window.
-  await dispatchDueReminders({ now: DateTime.fromISO("2026-11-30T23:05:00Z"), adminClient: fakeClient(tables), send: recordingSender(sent) });
-  assert.ok(!sent.includes("https://push/legacy"));
+  // First run of the day comes at 20:45: 13:00 is long gone and 19:00 is outside the window.
+  await dispatchDueReminders({ now: at("20:45"), adminClient: client, send: recordingSender(sent) });
+  assert.equal(sent.length, 0);
+  await dispatchDueReminders({ now: at("22:05"), adminClient: client, send: recordingSender(sent) });
+  assert.deepEqual(
+    sent.filter((s) => s.endpoint === "https://push/waiting").map((s) => s.body),
+    [REMINDER_COPY.last]
+  );
 });
 
 test("one user's failure doesn't stop the others", async () => {
@@ -165,8 +199,9 @@ test("one user's failure doesn't stop the others", async () => {
     if (args.subscriptions[0].user_id === "dead-device") throw new Error("network down");
     return recordingSender(sent)(args);
   };
-  const counters = await dispatchDueReminders({ now: NOW, adminClient: fakeClient(tables), send });
-  assert.equal(counters.sent, 2);
+  const counters = await dispatchDueReminders({ now: at("13:05"), adminClient: fakeClient(tables), send });
+  assert.equal(counters.sent, 1);
+  assert.equal(counters.skipped, 1); // wrote-early
   assert.equal(counters.failed, 1);
-  assert.ok(sent.includes("https://push/waiting"));
+  assert.ok(sent.some((s) => s.endpoint === "https://push/waiting"));
 });

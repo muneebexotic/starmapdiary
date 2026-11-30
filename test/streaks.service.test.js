@@ -113,14 +113,20 @@ test("at-risk only appears after the user's own last reminder slot has passed", 
   assert.equal(lateEvening.current, 6, "at-risk never reduces the count");
 });
 
-test("at-risk respects a custom reminder schedule", async () => {
-  const streak = await getStreakForUser({
-    scopedClient: rpcClient(runEndingOn("2026-08-09", 6)),
-    settingsRow: { timezone: KARACHI, reminder_times: ["08:00:00", "12:00:00"] },
-    now: DateTime.fromISO("2026-08-10T08:00:00.000Z", { zone: "utc" }) // 13:00 local
-  });
-
-  assert.equal(streak.state, "at_risk");
+test("at-risk follows the configured reminder schedule", async () => {
+  const previous = process.env.REMINDER_TIMES;
+  process.env.REMINDER_TIMES = "08:00,12:00";
+  try {
+    const streak = await getStreakForUser({
+      scopedClient: rpcClient(runEndingOn("2026-08-09", 6)),
+      settingsRow: { timezone: KARACHI },
+      now: DateTime.fromISO("2026-08-10T08:00:00.000Z", { zone: "utc" }) // 13:00 local
+    });
+    assert.equal(streak.state, "at_risk");
+  } finally {
+    if (previous === undefined) delete process.env.REMINDER_TIMES;
+    else process.env.REMINDER_TIMES = previous;
+  }
 });
 
 test("a written day is never at risk", async () => {

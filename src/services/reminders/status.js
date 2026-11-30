@@ -1,6 +1,6 @@
 const { DateTime } = require("luxon");
-const { DEFAULT_REMINDER_TIMES, LEGACY_DEFAULT_SCHEDULES } = require("./constants");
-const { getNextDueAt, normalizeReminderTimes, toUtcBoundsForLocalDate, validateTimezone } = require("./time");
+const { getReminderSchedule } = require("./schedule");
+const { getNextDueAt, toUtcBoundsForLocalDate, validateTimezone } = require("./time");
 
 async function getReminderSettingsRow(scopedClient, userId) {
   const { data, error } = await scopedClient
@@ -39,22 +39,6 @@ async function hasCompletedEntryToday({ client, userId, timezone, now = DateTime
   return Array.isArray(data) && data.length > 0;
 }
 
-function isLegacyDefault(times) {
-  return LEGACY_DEFAULT_SCHEDULES.some(
-    (legacy) => legacy.length === times.length && legacy.every((value, i) => value === times[i])
-  );
-}
-
-function readReminderTimes(stored) {
-  if (!Array.isArray(stored) || stored.length === 0) return [...DEFAULT_REMINDER_TIMES];
-  try {
-    const times = normalizeReminderTimes(stored);
-    return isLegacyDefault(times) ? [...DEFAULT_REMINDER_TIMES] : times;
-  } catch (_error) {
-    return [...DEFAULT_REMINDER_TIMES];
-  }
-}
-
 function coerceSettingsRow(row, { fallbackTimezone = "UTC" } = {}) {
   const timezone = validateTimezone(row?.timezone)
     ? row.timezone
@@ -62,7 +46,9 @@ function coerceSettingsRow(row, { fallbackTimezone = "UTC" } = {}) {
       ? fallbackTimezone
       : "UTC";
   const enabled = row?.enabled !== false;
-  const reminderTimes = readReminderTimes(row?.reminder_times);
+  // Whatever the row stored (older versions wrote all sorts of schedules there), everyone gets
+  // the current schedule.
+  const reminderTimes = [...getReminderSchedule()];
 
   return {
     timezone,
@@ -95,6 +81,5 @@ module.exports = {
   getReminderSettingsRow,
   hasCompletedEntryToday,
   computeReminderStatus,
-  coerceSettingsRow,
-  readReminderTimes
+  coerceSettingsRow
 };

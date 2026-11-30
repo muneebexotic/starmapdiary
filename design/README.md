@@ -31,6 +31,8 @@ its own way, so nobody "fixes" them back:
 - **Signed out.** Adds "Forgot password?", a reset-link screen and a "Choose a new password"
   screen, plus a Show toggle on the password field. On desktop the column is centred over the
   sky rather than anchored to the bottom.
-- **Reminders.** The switch row gains a "Remind me at" picker once reminders are on.
+- **Reminders.** Three a day (1 PM, 7 PM, 10 PM) until you've written, not one in the late
+  evening, so the row is titled "Reminders" and its hint lists the times. There's no per-person
+  time picker; the schedule is set on the server.
 - **Desktop log.** The deck slides right while the standing panel is open instead of sitting
   half under it.

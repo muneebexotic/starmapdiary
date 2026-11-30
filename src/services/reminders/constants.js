@@ -1,28 +1,20 @@
-// One reminder, late evening, and only on nights with nothing written yet. That is what the
-// interface promises ("One notification, late evening"), so it is what the server sends.
-const DEFAULT_REMINDER_TIMES = ["21:00:00"];
-
-// Earlier releases wrote these schedules into every reminder_settings row on first load,
-// including a 1 AM slot nobody chose. A row still holding one of them was never set by a person,
-// so it is read as the current default instead.
-const LEGACY_DEFAULT_SCHEDULES = [
-  ["01:00:00", "13:00:00", "19:00:00", "23:00:00"],
-  ["09:00:00", "14:00:00", "20:00:00"]
-];
+// Three nudges a day, in each person's own timezone, for as long as nothing has been written
+// that day. Writing anything stops the rest. Override with REMINDER_TIMES (see schedule.js).
+const DEFAULT_REMINDER_TIMES = ["13:00:00", "19:00:00", "22:00:00"];
 
 // A reminder that arrives hours late is worse than none. If the scheduler misses a slot by more
-// than this, the slot is skipped rather than delivered at midnight.
+// than this, the slot is skipped rather than sent late. Keep it shorter than the gap between
+// slots, or one run could find two slots due.
 const DISPATCH_WINDOW_MINUTES = 90;
 
-// Push services hold undeliverable messages for up to four weeks by default. A "tonight" nudge
+// Push services hold undeliverable messages for up to four weeks by default. A "today" nudge
 // that turns up the next morning is noise, so it expires after a couple of hours.
 const PUSH_TTL_SECONDS = 2 * 60 * 60;
 
-const MAX_REMINDER_TIMES = 4;
+const MAX_REMINDER_TIMES = 6;
 
 module.exports = {
   DEFAULT_REMINDER_TIMES,
-  LEGACY_DEFAULT_SCHEDULES,
   DISPATCH_WINDOW_MINUTES,
   PUSH_TTL_SECONDS,
   MAX_REMINDER_TIMES

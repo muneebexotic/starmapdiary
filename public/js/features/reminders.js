@@ -1,10 +1,11 @@
 // Reminders are a switch in the log, not a banner over the sky. The nudge itself lives in the
 // composer's placeholder, so nothing here repeats it.
 
-const DEFAULT_REMINDER_TIME = "21:00:00";
+// What the server sends unless it's configured otherwise. Only used to word the hint before the
+// first status request comes back.
+const DEFAULT_REMINDER_TIMES = ["13:00:00", "19:00:00", "22:00:00"];
+const REMINDER_TAG = "nightly-reminder";
 const STATUS_REFRESH_MS = 5 * 60 * 1000;
-// Half-hour steps across the whole day. A native <select> turns this into the phone's own picker.
-const TIME_STEP_MINUTES = 30;
 
 function isPushSupported() {
   return "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
@@ -39,9 +40,19 @@ function sameKey(buffer, expected) {
 }
 
 export function formatReminderTime(time) {
-  const [hours, minutes] = String(time || DEFAULT_REMINDER_TIME).split(":").map(Number);
+  const [hours, minutes] = String(time).split(":").map(Number);
   const date = new Date(2000, 0, 1, hours || 0, minutes || 0);
   return date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+}
+
+// "1:00 PM, 7:00 PM and 10:00 PM", in the reader's own language and clock.
+export function formatSchedule(times) {
+  const labels = times.map(formatReminderTime);
+  try {
+    return new Intl.ListFormat(undefined, { style: "long", type: "conjunction" }).format(labels);
+  } catch (_error) {
+    return labels.join(", ");
+  }
 }
 
 export class ReminderManager {
@@ -57,22 +68,6 @@ export class ReminderManager {
     this.publicKey = null;
 
     this.handleSwitchClick = this.handleSwitchClick.bind(this);
-    this.handleTimeChange = this.handleTimeChange.bind(this);
-
-    this.buildTimeOptions();
-  }
-
-  buildTimeOptions() {
-    const select = this.elements.reminderTime;
-    if (!select || select.options.length) return;
-
-    for (let minutes = 0; minutes < 24 * 60; minutes += TIME_STEP_MINUTES) {
-      const value = `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}:00`;
-      const option = document.createElement("option");
-      option.value = value;
-      option.textContent = formatReminderTime(value);
-      select.appendChild(option);
-    }
   }
 
   async start() {
@@ -80,9 +75,8 @@ export class ReminderManager {
     if (!this.api.token && !this.api.refreshToken) return;
 
     this.elements.reminderSwitch.addEventListener("click", this.handleSwitchClick);
-    this.elements.reminderTime.addEventListener("change", this.handleTimeChange);
 
-    // Keeps "9 PM" meaning 9 PM wherever the phone currently is.
+    // Keeps "7 PM" meaning 7 PM wherever the phone currently is.
     const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
     try {
       await this.api.put("/reminders/settings", { timezone });
@@ -99,7 +93,6 @@ export class ReminderManager {
     this.status = null;
     this.enabled = false;
     this.elements.reminderSwitch.removeEventListener("click", this.handleSwitchClick);
-    this.elements.reminderTime.removeEventListener("change", this.handleTimeChange);
 
     if (this.timer) {
       window.clearInterval(this.timer);
@@ -107,11 +100,22 @@ export class ReminderManager {
     }
 
     this.elements.iosInstallHint.hidden = true;
-    this.elements.reminderTimeRow.hidden = true;
   }
 
+  // Once today has an entry, a reminder still sitting in the notification tray is out of date.
   async onEntrySaved() {
-    await this.refreshStatus();
+    await Promise.all([this.refreshStatus(), this.clearDeliveredReminders()]);
+  }
+
+  async clearDeliveredReminders() {
+    const registration = await this.getRegistration();
+    if (!registration?.getNotifications) return;
+    try {
+      const shown = await registration.getNotifications({ tag: REMINDER_TAG });
+      shown.forEach((notification) => notification.close());
+    } catch (_error) {
+      // Nothing to tidy.
+    }
   }
 
   async refreshStatus() {
@@ -184,8 +188,9 @@ export class ReminderManager {
     await this.render();
   }
 
-  currentTime() {
-    return this.status?.reminderTimes?.[0] || DEFAULT_REMINDER_TIME;
+  schedule() {
+    const times = this.status?.reminderTimes;
+    return Array.isArray(times) && times.length ? times : DEFAULT_REMINDER_TIMES;
   }
 
   async render() {
@@ -201,30 +206,13 @@ export class ReminderManager {
     if (!available) {
       elements.reminderHint.textContent = "Not set up on this server.";
     } else if (this.enabled) {
-      elements.reminderHint.textContent = `One nudge at ${formatReminderTime(this.currentTime())}, only if you haven't written.`;
+      elements.reminderHint.textContent = `At ${formatSchedule(this.schedule())}, until you've written that day.`;
     } else {
       elements.reminderHint.textContent = "Off. Nothing will interrupt you.";
     }
 
-    elements.reminderTimeRow.hidden = !this.enabled;
-    if (this.enabled) this.selectTime(this.currentTime());
-
     // Only worth mentioning when it is the reason the switch can't work.
     elements.iosInstallHint.hidden = !(available && !this.enabled && isIos() && !isStandalone());
-  }
-
-  // A time set outside the half-hour grid (through the API, say) still shows as itself.
-  selectTime(time) {
-    const select = this.elements.reminderTime;
-    const value = `${String(time).slice(0, 5)}:00`;
-    if (![...select.options].some((option) => option.value === value)) {
-      const option = document.createElement("option");
-      option.value = value;
-      option.textContent = formatReminderTime(value);
-      const after = [...select.options].find((candidate) => candidate.value > value);
-      select.insertBefore(option, after || null);
-    }
-    select.value = value;
   }
 
   async handleSwitchClick() {
@@ -291,7 +279,7 @@ export class ReminderManager {
       const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
       await this.api.put("/reminders/settings", { enabled: true, timezone });
       await this.refreshStatus();
-      this.setStatus(`Reminders on. One nudge at ${formatReminderTime(this.currentTime())} on nights you haven't written.`);
+      this.setStatus("Reminders on. They stop for the day as soon as you've written.");
     } catch (error) {
       this.setStatus(error.message || "Could not turn reminders on.", { alert: true });
     }
@@ -311,23 +299,6 @@ export class ReminderManager {
       this.setStatus("Reminders off. Nothing will interrupt you.");
     } catch (error) {
       this.setStatus(error.message || "Could not turn reminders off.", { alert: true });
-    }
-  }
-
-  async handleTimeChange() {
-    const value = this.elements.reminderTime.value;
-    if (!value || this.busy) return;
-
-    this.busy = true;
-    try {
-      await this.api.put("/reminders/settings", { reminderTimes: [value] });
-      await this.refreshStatus();
-      this.setStatus(`Reminder moved to ${formatReminderTime(value)}.`);
-    } catch (error) {
-      this.setStatus(error.message || "Could not change the reminder time.", { alert: true });
-    } finally {
-      this.busy = false;
-      await this.render();
     }
   }
 

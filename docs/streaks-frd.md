@@ -496,7 +496,7 @@ The reminder system already exists and already knows whether today is done (`has
 | ID | Rule |
 | --- | --- |
 | **N-1** | The streak count **may appear** in a reminder body, but never in the title, and never with a countdown or a threat. Permitted: *"Your entry for 10 Aug is still open. You're on 11 nights."* Forbidden: *"Don't lose your 11-day streak!"*, *"2 hours left!"* (§3.2). |
-| **N-2** | No new reminder slots, no increase in frequency, no streak-length-based escalation. The user's chosen `reminder_times` remain the only schedule. |
+| **N-2** | No new reminder slots, no increase in frequency, no streak-length-based escalation. The reminder schedule remains the only schedule. *(Since revised: it's now a server-wide schedule, three a day by default — see `REMINDER_TIMES` in the README — rather than per-user `reminder_times`. `at_risk` follows its last slot.)* |
 | **N-3** | No notification is ever sent about a **broken** streak. The single highest-complaint pattern in the research is the "you missed it" message; we do not send one, ever. |
 | **N-4** | A rest day being consumed produces no push — the user learns about it in-app, once, when they return (R-5). |
 | **N-5** | If `streak_settings.visible = false`, reminder copy reverts to the current streak-free wording. |

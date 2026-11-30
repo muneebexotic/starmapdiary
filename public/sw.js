@@ -30,10 +30,10 @@ self.addEventListener("push", (event) => {
       body: payload.body,
       icon: "/icons/icon-192.png",
       badge: "/icons/badge-96.png",
-      // Same tag replaces rather than stacks, so a phone that was off all evening shows one
-      // reminder, not three.
+      // Same tag replaces rather than stacks, so the tray holds one reminder, not three. renotify
+      // makes each one still buzz; without it the second and third would swap in silently.
       tag: payload.tag,
-      renotify: false,
+      renotify: Boolean(payload.tag),
       data: payload.data || { url: "/" }
     })
   );

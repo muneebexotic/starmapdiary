@@ -1,6 +1,5 @@
 const { DateTime } = require("luxon");
-const { DEFAULT_REMINDER_TIMES } = require("../reminders/constants");
-const { coerceSettingsRow } = require("../reminders/status");
+const { getReminderSchedule } = require("../reminders/schedule");
 const { getLocalNow, validateTimezone } = require("../reminders/time");
 const { computeStreak, normalizeLocalDates, addDays } = require("./compute");
 const { fetchAllRows } = require("../../lib/paginate");
@@ -19,12 +18,9 @@ function resolveTimezone({ settingsRow, headerTimezone }) {
   return "UTC";
 }
 
-function resolveReminderTimes(settingsRow) {
-  try {
-    return coerceSettingsRow(settingsRow || {}).reminderTimes;
-  } catch (_error) {
-    return [...DEFAULT_REMINDER_TIMES];
-  }
+// "At risk" starts once the day's last reminder has gone out, so it follows the same schedule.
+function resolveReminderTimes() {
+  return getReminderSchedule();
 }
 
 // Converting to local dates in Postgres keeps the work close to the index and returns a
@@ -126,7 +122,7 @@ async function getStreakForUser({
   const dates = normalizeLocalDates(await fetchLocalDates({ scopedClient, timezone }), todayLocal);
   const streak = computeStreak(dates, todayLocal, { graceEnabled });
 
-  const reminderTimes = resolveReminderTimes(settingsRow);
+  const reminderTimes = resolveReminderTimes();
   const state = isAtRisk({ state: streak.state, timezone, reminderTimes, now }) ? "at_risk" : streak.state;
 
   return {
